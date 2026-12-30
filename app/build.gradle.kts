@@ -1,0 +1,113 @@
+plugins {
+    id("com.android.application")
+    id("org.jetbrains.kotlin.android")
+    id("org.jetbrains.kotlin.plugin.compose")
+}
+
+val sdRoot = rootProject.file("third_party/stable-diffusion.cpp")
+val openclHeaders = rootProject.file("third_party/opencl/headers")
+val openclLib = rootProject.file("third_party/opencl/lib/libOpenCL.so")
+
+android {
+    namespace = "com.saife48.tensordiff"
+    compileSdk = 35
+    ndkVersion = "27.2.12479018"
+
+    defaultConfig {
+        applicationId = "com.saife48.tensordiff"
+        minSdk = 28
+        targetSdk = 35
+        versionCode = 1
+        versionName = "1.0"
+
+        ndk {
+            // Pixel 7 Pro (Tensor G2) is arm64-v8a only.
+            abiFilters += listOf("arm64-v8a")
+        }
+
+        externalNativeBuild {
+            cmake {
+                // ARMv8.4-A + NEON + dotprod/fp16 for the Cortex-A78/A55 cluster on Tensor G2.
+                cppFlags += listOf(
+                    "-O3",
+                    "-march=armv8.4-a+dotprod+fp16",
+                    "-fexceptions",
+                    "-frtti",
+                    "-Wno-deprecated-declarations"
+                )
+                cFlags += listOf(
+                    "-O3",
+                    "-march=armv8.4-a+dotprod+fp16"
+                )
+                arguments += listOf(
+                    "-DSD_ROOT=${sdRoot.absolutePath}",
+                    "-DOpenCL_INCLUDE_DIR=${openclHeaders.absolutePath}",
+                    "-DOpenCL_LIBRARY=${openclLib.absolutePath}",
+                    "-DSD_VULKAN=ON",
+                    "-DSD_OPENCL=ON",
+                    "-DSD_BUILD_EXAMPLES=OFF",
+                    "-DSD_BUILD_PCH=OFF",
+                    "-DSD_OPENSSL=OFF",
+                    "-DSD_WEBP=OFF",
+                    "-DSD_WEBM=OFF",
+                    "-DSD_OPUS=OFF",
+                    "-DGGML_OPENCL_USE_ADRENO_KERNELS=OFF",
+                    "-DGGML_OPENCL_USE_ADRENO_BIN_KERNELS=OFF",
+                    "-DGGML_VULKAN=ON",
+                    "-DGGML_OPENCL=ON",
+                    "-DGGML_CCACHE=OFF"
+                )
+            }
+        }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.22.1"
+        }
+    }
+
+    buildTypes {
+        release {
+            isMinifyEnabled = false
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    kotlinOptions {
+        jvmTarget = "17"
+    }
+
+    buildFeatures {
+        compose = true
+    }
+
+    packaging {
+        jniLibs {
+            useLegacyPackaging = false
+        }
+        resources {
+            excludes += "/META-INF/{AL2.0,LGPL2.1}"
+        }
+    }
+}
+
+dependencies {
+    implementation("androidx.core:core-ktx:1.15.0")
+    implementation("androidx.activity:activity-compose:1.9.3")
+    implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
+    implementation("androidx.lifecycle:lifecycle-viewmodel-ktx:2.8.7")
+    implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7")
+    implementation(platform("androidx.compose:compose-bom:2024.12.01"))
+    implementation("androidx.compose.ui:ui")
+    implementation("androidx.compose.ui:ui-graphics")
+    implementation("androidx.compose.ui:ui-tooling-preview")
+    implementation("androidx.compose.material3:material3")
+    implementation("androidx.compose.material:material-icons-extended")
+    debugImplementation("androidx.compose.ui:ui-tooling")
+}

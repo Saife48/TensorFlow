@@ -1,0 +1,82 @@
+package com.saife48.tensordiff.engine
+
+/**
+ * JNI bridge to stable-diffusion.cpp (compiled with Vulkan + OpenCL + CPU backends).
+ *
+ * All heavy calls block the calling thread; invoke them from a background dispatcher.
+ */
+object NativeSD {
+
+    init {
+        System.loadLibrary("tensordiff")
+    }
+
+    external fun nativeListDevices(): String
+    external fun nativeSystemInfo(): String
+    external fun nativeVersion(): String
+
+    /**
+     * Creates a generation context. `backend` is a backend assignment string such as
+     * "cpu", "Vulkan0" or "OpenCL0" (see [listDevices]). Model weights are loaded
+     * lazily on the first generation.
+     */
+    external fun nativeCreateContext(
+        modelPath: String,
+        vaePath: String,
+        backend: String,
+        threads: Int,
+        flashAttn: Boolean,
+        listener: ProgressListener?
+    ): Long
+
+    external fun nativeDestroyContext(handle: Long)
+    external fun nativeCancel(handle: Long)
+
+    external fun nativeGenerate(
+        handle: Long,
+        prompt: String,
+        negative: String,
+        width: Int,
+        height: Int,
+        steps: Int,
+        cfg: Float,
+        seed: Long,
+        sampler: String,
+        scheduler: String,
+        strength: Float,
+        initImage: ByteArray?,
+        initWidth: Int,
+        initHeight: Int,
+        loraPaths: Array<String>,
+        loraMults: FloatArray
+    ): GenResult
+
+    external fun nativeUpscale(
+        modelPath: String,
+        backend: String,
+        threads: Int,
+        tileSize: Int,
+        image: ByteArray,
+        width: Int,
+        height: Int,
+        listener: ProgressListener?
+    ): GenResult
+
+    fun listDevices(): String = try {
+        nativeListDevices()
+    } catch (t: Throwable) {
+        "error: ${t.message}"
+    }
+
+    fun systemInfo(): String = try {
+        nativeSystemInfo()
+    } catch (t: Throwable) {
+        "error: ${t.message}"
+    }
+
+    fun version(): String = try {
+        nativeVersion()
+    } catch (t: Throwable) {
+        "error: ${t.message}"
+    }
+}
