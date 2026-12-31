@@ -133,7 +133,7 @@ object SystemMonitor {
         for (zone in zones.sortedBy { it.name }) {
             val type = readTextFile(File(zone, "type"))?.trim().orEmpty()
             if (!type.contains("cpu", ignoreCase = true) && !type.contains("soc", ignoreCase = true)) continue
-            val milli = readLongFile(File(zone, "temp")) ?: continue
+            val milli = readLongFile(File(zone, "temp").absolutePath) ?: continue
             // Some expose millidegrees C, others degrees C.
             return if (milli > 1000) milli / 1000f else milli.toFloat()
         }

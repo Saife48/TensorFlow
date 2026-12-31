@@ -1,5 +1,6 @@
 package com.tensorflow.ui.screens
 
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -24,6 +25,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import com.tensorflow.MainViewModel
+import com.tensorflow.engine.Prefs
 import com.tensorflow.ui.theme.AppTheme
 
 private val STEPS = listOf("Welcome", "Models", "Appearance", "Saving", "Ready")
@@ -53,7 +55,8 @@ fun SetupWizardDialog(vm: MainViewModel, shell: AppShellState, onDismiss: () -> 
                             style = MaterialTheme.typography.bodyMedium
                         )
                         Spacer(Modifier.height(8.dp))
-                        Text("Backend detected: ${s.backend.label} · engine ${s.engineVersion.ifBlank { " probing…" }}", style = MaterialTheme.typography.labelSmall)
+                        val engineText = s.engineVersion.ifBlank { "probing…" }
+                        Text("Backend detected: ${s.backend.label} · engine $engineText", style = MaterialTheme.typography.labelSmall)
                     }
                     1 -> {
                         Text("Choose a folder containing .gguf or .safetensors models.", style = MaterialTheme.typography.bodyMedium)

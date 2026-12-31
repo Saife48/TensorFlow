@@ -145,8 +145,9 @@ fun SettingsScreen(vm: MainViewModel, shell: AppShellState) {
                     OutlinedButton(onClick = shell.pickModelFolder) { Text("Pick folder") }
                     OutlinedButton(onClick = shell.refreshModels) { Text("Rescan") }
                 }
+                val accessText = if (shell.storageGranted) "storage granted" else "storage access needed"
                 Text(
-                    "${shell.modelFiles.size} model files discovered · ${if (shell.storageGranted) "storage granted" : "storage access needed"}",
+                    "${shell.modelFiles.size} model files discovered · $accessText",
                     style = MaterialTheme.typography.labelSmall
                 )
                 SettingSwitch("Auto-apply saved model profiles", s.autoModelProfiles) {

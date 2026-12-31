@@ -88,6 +88,7 @@ fun TensorDiffApp(vm: MainViewModel = viewModel()) {
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun AppShell(vm: MainViewModel) {
     val state = vm.state

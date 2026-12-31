@@ -57,20 +57,22 @@ object BackupManager {
         return f
     }
 
-    fun validate(json: String): Validation = try {
-        val root = JSONObject(json)
-        if (root.optString("schema") != SCHEMA) {
-            return Validation(false, -1, emptyList(), "Unrecognized backup format")
+    fun validate(json: String): Validation {
+        return try {
+            val root = JSONObject(json)
+            if (root.optString("schema") != SCHEMA) {
+                return Validation(false, -1, emptyList(), "Unrecognized backup format")
+            }
+            val v = root.optInt("version", -1)
+            if (v > VERSION) return Validation(false, v, emptyList(), "Backup version $v is newer than supported ($VERSION)")
+            if (v < 1) return Validation(false, v, emptyList(), "Invalid backup version")
+            val data = root.optJSONObject("data") ?: return Validation(false, v, emptyList(), "Missing data section")
+            val present = listOf("settings", "presets", "model_profiles", "history", "images")
+                .filter { data.has(it) }
+            Validation(true, v, present, "Valid backup v$v · categories: ${present.joinToString()}")
+        } catch (t: Throwable) {
+            Validation(false, -1, emptyList(), "Invalid backup JSON: ${t.message}")
         }
-        val v = root.optInt("version", -1)
-        if (v > VERSION) return Validation(false, v, emptyList(), "Backup version $v is newer than supported ($VERSION)")
-        if (v < 1) return Validation(false, v, emptyList(), "Invalid backup version")
-        val data = root.optJSONObject("data") ?: return Validation(false, v, emptyList(), "Missing data section")
-        val present = listOf("settings", "presets", "model_profiles", "history", "images")
-            .filter { data.has(it) }
-        Validation(true, v, present, "Valid backup v$v · categories: ${present.joinToString()}")
-    } catch (t: Throwable) {
-        Validation(false, -1, emptyList(), "Invalid backup JSON: ${t.message}")
     }
 
     /** Restores only the selected categories. Existing data in those categories is overwritten. */
@@ -113,7 +115,7 @@ object BackupManager {
                 }
             }
         }
-        check
+        return check
     }
 
     private fun readJsonArray(f: File): JSONArray = try {

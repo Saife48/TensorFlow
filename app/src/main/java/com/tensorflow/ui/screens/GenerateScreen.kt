@@ -155,7 +155,8 @@ fun GenerateScreen(
                     loras = state.loras
                 )
                 Text("Format: ${report.format} · ${report.architectureHint}", style = MaterialTheme.typography.bodySmall)
-                Text("Backend available: ${if (report.backendAvailable) "yes" else "no (CPU fallback)"}", style = MaterialTheme.typography.bodySmall)
+                val backendText = if (report.backendAvailable) "yes" else "no (CPU fallback)"
+                Text("Backend available: $backendText", style = MaterialTheme.typography.bodySmall)
                 Text("Required files: ${report.requiredFiles.size}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (report.warnings.isEmpty()) {
                     Text("No compatibility warnings detected.", style = MaterialTheme.typography.labelSmall)
@@ -221,7 +222,7 @@ fun GenerateScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    TextButton(onClick = { pickModelFolder.launch(null) }) { Text("Pick folder") }
+                    TextButton(onClick = shell.pickModelFolder) { Text("Pick folder") }
                     TextButton(onClick = { shell.refreshModels() }) { Text("Refresh") }
                 }
                 Text(

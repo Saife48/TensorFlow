@@ -34,31 +34,33 @@ object SettingsStore {
 
     data class ImportResult(val ok: Boolean, val applied: Int, val message: String)
 
-    fun validate(json: String): ImportResult = try {
-        val root = JSONObject(json)
-        if (root.optString("schema") != "tensordiff.settings") {
-            return ImportResult(false, 0, "Unrecognized settings format")
-        }
-        val version = root.optInt("version", -1)
-        if (version > Prefs.SCHEMA_VERSION) {
-            return ImportResult(false, 0, "Backup version $version is newer than this app supports")
-        }
-        val values = root.optJSONObject("settings")
-            ?: return ImportResult(false, 0, "Missing settings object")
-        var valid = 0
-        val keys = values.keys()
-        while (keys.hasNext()) {
-            val k = keys.next()
-            if (k !in Prefs.ALL_KEYS) continue
-            val v = values.get(k)
-            if (v !is Boolean && v !is Int && v !is String) {
-                return ImportResult(false, 0, "Invalid value type for $k")
+    fun validate(json: String): ImportResult {
+        return try {
+            val root = JSONObject(json)
+            if (root.optString("schema") != "tensordiff.settings") {
+                return ImportResult(false, 0, "Unrecognized settings format")
             }
-            valid++
+            val version = root.optInt("version", -1)
+            if (version > Prefs.SCHEMA_VERSION) {
+                return ImportResult(false, 0, "Backup version $version is newer than this app supports")
+            }
+            val values = root.optJSONObject("settings")
+                ?: return ImportResult(false, 0, "Missing settings object")
+            var valid = 0
+            val keys = values.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                if (k !in Prefs.ALL_KEYS) continue
+                val v = values.get(k)
+                if (v !is Boolean && v !is Int && v !is String) {
+                    return ImportResult(false, 0, "Invalid value type for $k")
+                }
+                valid++
+            }
+            ImportResult(true, valid, "Valid settings backup (v$version, $valid entries)")
+        } catch (t: Throwable) {
+            ImportResult(false, 0, "Invalid JSON: ${t.message}")
         }
-        ImportResult(true, valid, "Valid settings backup (v$version, $valid entries)")
-    } catch (t: Throwable) {
-        ImportResult(false, 0, "Invalid JSON: ${t.message}")
     }
 
     fun importJson(context: Context, json: String): ImportResult {
@@ -77,6 +79,6 @@ object SettingsStore {
             }
         }
         edit.apply()
-        check
+        return check
     }
 }

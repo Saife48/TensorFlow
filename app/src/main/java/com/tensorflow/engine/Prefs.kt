@@ -116,7 +116,7 @@ object Prefs {
         context.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putString(key, value).apply()
     }
 
-    fun all(context: Context): Map<String, Any> =
+    fun all(context: Context): Map<String, Any?> =
         context.getSharedPreferences(FILE, Context.MODE_PRIVATE).all.filterKeys { it in ALL_KEYS }
 
     fun clearCategory(context: Context, category: String) {
