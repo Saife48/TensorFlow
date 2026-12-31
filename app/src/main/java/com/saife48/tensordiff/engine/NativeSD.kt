@@ -19,7 +19,7 @@ object NativeSD {
             f.parentFile?.mkdirs()
             nativeSetCrashFilePath(f.absolutePath)
         } catch (t: Throwable) {
-            LogStore.w("native", "Could not install native crash file: undefined")
+            LogStore.w("native", "Could not install native crash file: ${t.message}")
         }
     }
 

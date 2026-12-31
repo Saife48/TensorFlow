@@ -29,7 +29,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -54,14 +53,12 @@ fun LogViewerDialog(
 ) {
     val context = LocalContext.current
     var entries by remember { mutableStateOf(LogStore.snapshot()) }
-    var version by remember { mutableIntStateOf(0) }
     val listState = rememberLazyListState()
     var autoScroll by remember { mutableStateOf(true) }
 
     DisposableEffect(Unit) {
         val listener: () -> Unit = {
             entries = LogStore.snapshot()
-            version++
         }
         LogStore.addListener(listener)
         onDispose { LogStore.removeListener(listener) }

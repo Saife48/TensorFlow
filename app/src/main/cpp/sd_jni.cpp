@@ -140,6 +140,8 @@ extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void* /*reserved*/) {
     return JNI_VERSION_1_6;
 }
 
+static std::string jstring_to_std(JNIEnv* env, jstring s);
+
 extern "C" JNIEXPORT void JNICALL
 Java_com_saife48_tensordiff_engine_NativeSD_nativeSetCrashFilePath(
         JNIEnv* env, jobject /*thiz*/, jstring jPath) {
