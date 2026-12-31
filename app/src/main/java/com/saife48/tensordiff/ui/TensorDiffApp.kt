@@ -30,6 +30,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.BugReport
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -38,6 +42,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -53,6 +59,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -66,7 +74,14 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.navigation.NavGraph.Companion.findStartDestination
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.compose.rememberNavController
 import com.saife48.tensordiff.MainViewModel
+import com.saife48.tensordiff.ui.navigation.AppRoute
+import kotlinx.coroutines.launch
 import com.saife48.tensordiff.engine.Backend
 import com.saife48.tensordiff.engine.ImageUtils
 import com.saife48.tensordiff.engine.LogStore
@@ -190,6 +205,12 @@ fun TensorDiffApp(vm: MainViewModel = viewModel()) {
     }
 
     val appVersion = remember { appVersionName(context) }
+    val scrollState = rememberScrollState()
+    val scope = rememberCoroutineScope()
+    val navController = rememberNavController()
+    val navBackStackEntry by navController.currentBackStackEntryAsState()
+    val currentRoute = navBackStackEntry?.destination?.route ?: AppRoute.Generate.route
+    val destinations = listOf(AppRoute.Generate, AppRoute.History, AppRoute.Models, AppRoute.Settings)
 
     var showLogs by remember { mutableStateOf(false) }
     if (showLogs) {
@@ -204,29 +225,91 @@ fun TensorDiffApp(vm: MainViewModel = viewModel()) {
             TopAppBar(
                 title = {
                     Column {
-                        Text("TensorFlow", fontWeight = FontWeight.Bold)
+                        Text("Local Diffusion", fontWeight = FontWeight.Bold)
                         Text(
-                            "local diffusion · arm64-v8a · v$appVersion",
+                            "Pixel Edition · on-device · v$appVersion",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 },
                 actions = {
+                    TextButton(onClick = { scope.launch { scrollState.animateScrollTo(0) } }) { Text("Top") }
                     IconButton(onClick = { showLogs = true }) {
                         Icon(Icons.Filled.BugReport, contentDescription = "Debug logs")
                     }
                 }
             )
+        },
+        bottomBar = {
+            NavigationBar {
+                destinations.forEach { dest ->
+                    val icon = when (dest) {
+                        AppRoute.Generate -> Icons.Filled.AutoAwesome
+                        AppRoute.History -> Icons.Filled.History
+                        AppRoute.Models -> Icons.Filled.Folder
+                        AppRoute.Settings -> Icons.Filled.Settings
+                    }
+                    NavigationBarItem(
+                        selected = currentRoute == dest.route,
+                        onClick = {
+                            navController.navigate(dest.route) {
+                                popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                                launchSingleTop = true
+                                restoreState = true
+                            }
+                        },
+                        icon = { Icon(icon, contentDescription = dest.label) },
+                        label = { Text(dest.label) }
+                    )
+                }
+            }
         }
     ) { padding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 12.dp, vertical = 8.dp)
+        NavHost(
+            navController = navController,
+            startDestination = AppRoute.Generate.route,
+            modifier = Modifier.fillMaxSize().padding(padding)
         ) {
+            composable(AppRoute.Generate.route) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(scrollState)
+                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                ) {
+            // -------------------------------------------------- Performance dashboard (top)
+            SectionCard(
+                "Performance dashboard",
+                "Live device/backend state. Keep this near the top for quick checks before generating."
+            ) {
+                val snap = remember { mutableStateOf<com.saife48.tensordiff.engine.MemorySnapshot?>(null) }
+                LaunchedEffect(state.systemMonitor) {
+                    if (state.systemMonitor) {
+                        while (true) {
+                            snap.value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { com.saife48.tensordiff.engine.SystemMonitor.snapshot() }
+                            kotlinx.coroutines.delay(2000)
+                        }
+                    } else {
+                        snap.value = null
+                    }
+                }
+                Text("Backend: ${state.backend.label} · Device: " + (if (state.backend == Backend.CPU) "cpu" else state.backend.resolve(state.devicesText)), style = MaterialTheme.typography.bodySmall)
+                Text("Generation: " + if (state.busy) (state.status.ifBlank { "running" }) else "idle", style = MaterialTheme.typography.bodySmall)
+                if (state.engineVersion.isNotBlank()) {
+                    Text("sd.cpp ${state.engineVersion}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                val m = snap.value
+                if (state.systemMonitor && m != null) {
+                    Text(m.ramText(), style = MaterialTheme.typography.labelSmall)
+                    Text(m.swapText(), style = MaterialTheme.typography.labelSmall)
+                    Text(m.zramText(), style = MaterialTheme.typography.labelSmall)
+                    Text(m.rootText(), style = MaterialTheme.typography.labelSmall)
+                } else {
+                    Text("Enable System resource monitor in Settings for RAM/swap/zRAM details.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+
             // -------------------------------------------------- Backend
             SectionCard(
                 "Compute backend",
@@ -434,7 +517,7 @@ fun TensorDiffApp(vm: MainViewModel = viewModel()) {
             }
 
             // -------------------------------------------------- Prompt
-            SectionCard("Prompt") {
+            SectionCard("Prompt studio", collapsible = true) {
                 OutlinedTextField(
                     value = state.prompt,
                     onValueChange = { v -> vm.update { it.copy(prompt = v) } },
@@ -450,18 +533,7 @@ fun TensorDiffApp(vm: MainViewModel = viewModel()) {
                     minLines = 2,
                     modifier = Modifier.fillMaxWidth()
                 )
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        "Negative prompt",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.weight(1f)
-                    )
-                    if (state.showInfoIcons) InfoIcon(
-                        "Describe what you do NOT want in the image. Encoded separately and " +
-                            "steered away from during sampling."
-                    )
-                }
+
             }
 
             // -------------------------------------------------- Parameters
@@ -702,6 +774,7 @@ fun TensorDiffApp(vm: MainViewModel = viewModel()) {
             }
 
             // -------------------------------------------------- Generate
+            SectionCard("Generate", collapsible = false) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -769,7 +842,7 @@ fun TensorDiffApp(vm: MainViewModel = viewModel()) {
             }
             if (state.showPreview) {
                 state.resultImage?.let { bmp ->
-                    SectionCard("Result (${state.resultW}×${state.resultH})") {
+                    SectionCard("Result (${state.resultW}×${state.resultH})", collapsible = true) {
                         Image(
                             bitmap = bmp.asImageBitmap(),
                             contentDescription = "Generated image",
@@ -795,43 +868,13 @@ fun TensorDiffApp(vm: MainViewModel = viewModel()) {
             } else {
                 // Preview hidden: keep upscaling reachable without the preview.
                 if (state.resultImage != null) {
-                    SectionCard("Upscale (preview hidden)") {
+                    SectionCard("Upscale (preview hidden)", collapsible = true, initiallyExpanded = false) {
                         UpscalerSection(vm, modelFiles)
                     }
                 }
             }
 
-            // -------------------------------------------------- History
-            SectionCard(
-                "Generation history",
-                "Every generated image with its full metadata (prompt, seed, sampler, ...), " +
-                    "stored in app-private storage. Tap a thumbnail for details, to reuse its " +
-                    "settings or to delete it. Survives app updates."
-            ) {
-                HistoryPanel(
-                    entries = state.history,
-                    loadBitmap = { entry -> loadHistoryBitmap(context, entry) },
-                    onReuse = { vm.reuseHistoryParams(it) },
-                    onDelete = { vm.deleteHistoryEntry(it) },
-                    onClearAll = { vm.clearHistory() }
-                )
-            }
-
-            // -------------------------------------------------- Settings
-            SectionCard(
-                "Settings",
-                "All optional features can be switched on or off here. Choices persist."
-            ) {
-                SettingsPanel(
-                    showPreview = state.showPreview,
-                    autoHistory = state.autoHistory,
-                    backgroundGeneration = state.backgroundGeneration,
-                    systemMonitor = state.systemMonitor,
-                    autoModelProfiles = state.autoModelProfiles,
-                    showInfoIcons = state.showInfoIcons,
-                    onToggle = { key, value -> vm.setFeature(key, value) }
-                )
-            }
+            // History and Settings are available from the bottom navigation tabs.
 
             Spacer(Modifier.height(24.dp))
             Text(
@@ -840,6 +883,108 @@ fun TensorDiffApp(vm: MainViewModel = viewModel()) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             Spacer(Modifier.height(16.dp))
+            }
+                }
+            }
+            composable(AppRoute.History.route) {
+                Column(
+                    modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp)
+                ) {
+                    SectionCard(
+                        "Generation history",
+                        "Every generated image with its full metadata (prompt, seed, sampler, ...), " +
+                            "stored in app-private storage. Tap a thumbnail for details, to reuse its " +
+                            "settings or to delete it. Survives app updates."
+                    ) {
+                        HistoryPanel(
+                            entries = state.history,
+                            loadBitmap = { entry -> loadHistoryBitmap(context, entry) },
+                            onReuse = { vm.reuseHistoryParams(it) },
+                            onDelete = { vm.deleteHistoryEntry(it) },
+                            onClearAll = { vm.clearHistory() }
+                        )
+                    }
+                }
+            }
+            composable(AppRoute.Models.route) {
+                Column(
+                    modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp)
+                ) {
+                    SectionCard(
+                        "Model manager",
+                        "Local diffusion model (.gguf or .safetensors). Tap 'Pick folder' to browse " +
+                            "any folder, or paste a path directly. Tap 'Load model' to load weights " +
+                            "before generating. Weights stay on your device; nothing is uploaded."
+                    ) {
+                        if (!storageGranted) {
+                            Button(onClick = { requestStorageAccess() }) { Text("Grant storage access (read /sdcard/Download)") }
+                            Spacer(Modifier.height(6.dp))
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            TextButton(onClick = { pickModelFolder.launch(null) }) { Text("Pick folder") }
+                            TextButton(onClick = { refreshKey.intValue++ }) { Text("Refresh") }
+                        }
+                        Text(
+                            "${activeModelDir.absolutePath} · ${modelFiles.size} model files",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        OutlinedTextField(
+                            value = state.modelPath,
+                            onValueChange = { v -> vm.update { it.copy(modelPath = v) } },
+                            label = { Text("Diffusion model path (.gguf / .safetensors)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(
+                                onClick = { vm.loadModel() },
+                                enabled = !state.busy && (state.modelPath.isNotBlank() || state.diffusionModelPath.isNotBlank()),
+                                modifier = Modifier.weight(1f)
+                            ) { Text(if (state.busy) "Loading…" else "Load model") }
+                            OutlinedButton(onClick = { vm.cancel() }, enabled = state.busy) { Text("Cancel") }
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        FileList(files = modelFiles, selected = state.modelPath, onSelect = { p -> vm.selectModel(p) })
+                        OutlinedTextField(
+                            value = state.vaePath,
+                            onValueChange = { v -> vm.update { it.copy(vaePath = v) } },
+                            label = { Text("VAE path (optional)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                if (state.hasModelProfile) "Profile saved for this model" else "No profile for this model",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.weight(1f)
+                            )
+                            OutlinedButton(onClick = { vm.saveModelProfile() }, enabled = !state.busy) { Text("Save profile") }
+                            if (state.hasModelProfile) { OutlinedButton(onClick = { vm.removeModelProfile() }) { Text("Remove") } }
+                        }
+                    }
+                }
+            }
+            composable(AppRoute.Settings.route) {
+                Column(
+                    modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp)
+                ) {
+                    SectionCard("Settings", "All optional features can be switched on or off here. Choices persist.") {
+                        SettingsPanel(
+                            showPreview = state.showPreview,
+                            autoHistory = state.autoHistory,
+                            backgroundGeneration = state.backgroundGeneration,
+                            systemMonitor = state.systemMonitor,
+                            autoModelProfiles = state.autoModelProfiles,
+                            showInfoIcons = state.showInfoIcons,
+                            onToggle = { key, value -> vm.setFeature(key, value) }
+                        )
+                    }
+                }
+            }
         }
     }
 }
