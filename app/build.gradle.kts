@@ -77,10 +77,11 @@ android {
         }
     }
 
-    // Stable signing: CI and local builds share one committed key so new APKs
-    // install in place over previous versions, preserving app data, history
-    // and presets. (For a personal/self-distributed app; a production setup
-    // would keep this key in secrets instead of the repo.)
+    // Stable signing key shared by CI and local builds for future in-place
+    // updates within the com.tensorflow identity. Note: moving from
+    // com.saife48.tensordiff to com.tensorflow is a new app identity, so
+    // v2.0.0 requires a fresh install; existing app data must be migrated
+    // manually via Settings -> Backup and restore.
     val keystoreFile = rootProject.file("app/keystore/tensordiff.keystore")
     signingConfigs {
         create("stable") {
@@ -130,7 +131,7 @@ android {
         }
     }
 
-    // Keep the APK filename synchronized with the version: TensorFlow-v1.1.3.apk
+    // Keep the APK filename synchronized with the version: TensorFlow-v2.0.0.apk
     applicationVariants.all {
         outputs.all {
             (this as? com.android.build.gradle.internal.api.BaseVariantOutputImpl)?.let {

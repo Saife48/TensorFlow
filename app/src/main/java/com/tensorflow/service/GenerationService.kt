@@ -16,6 +16,7 @@ import androidx.core.app.ServiceCompat
 import com.tensorflow.MainActivity
 import com.tensorflow.engine.EngineState
 import com.tensorflow.engine.GenEngine
+import com.tensorflow.engine.Prefs
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -54,19 +55,48 @@ class GenerationService : Service() {
             GenEngine.state.collect { s ->
                 when (s) {
                     is EngineState.Running -> {
-                        // keep going; progress collector drives notification updates
+                        // progress collector drives throttled notification updates
                     }
-                    else -> {
-                        // Idle (already acknowledged), Done or Failed: stop.
+                    is EngineState.Done -> {
+                        if (Prefs.getBoolean(this@GenerationService, Prefs.NOTIFY_COMPLETION, true)) {
+                            showResultNotification("Generation complete", s.result?.let { "${it.width}×${it.height}" } ?: "Done")
+                        }
                         stopSelf()
                     }
+                    is EngineState.Failed -> {
+                        if (Prefs.getBoolean(this@GenerationService, Prefs.NOTIFY_ERROR, true)) {
+                            showResultNotification("Generation failed", s.message.take(140))
+                        }
+                        stopSelf()
+                    }
+                    EngineState.Idle -> stopSelf()
                 }
             }
         }
         scope.launch {
-            GenEngine.progress.collect { p -> updateProgressNotification(s2(p)) }
+            GenEngine.progress.collect { p ->
+                if (Prefs.getBoolean(this@GenerationService, Prefs.NOTIFY_PROGRESS, true)) {
+                    updateProgressNotification(s2(p))
+                }
+            }
         }
         return START_NOT_STICKY
+    }
+
+    private fun showResultNotification(title: String, text: String) {
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val pi = PendingIntent.getActivity(
+            this, 0, Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val n = NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(com.tensorflow.R.drawable.ic_stat_notify)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setAutoCancel(true)
+            .setContentIntent(pi)
+            .build()
+        nm.notify(RESULT_NOTIFICATION_ID, n)
     }
 
     private fun s2(p: com.tensorflow.engine.EngineProgress): String =
@@ -111,6 +141,13 @@ class GenerationService : Service() {
             .setOnlyAlertOnce(true)
             .setProgress(0, 0, indeterminate)
             .setContentIntent(pi)
+            .addAction(
+                com.tensorflow.R.drawable.ic_stat_notify, "Cancel",
+                PendingIntent.getBroadcast(
+                    this, 1, Intent(this, GenerationCancelReceiver::class.java),
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+            )
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .build()
     }
@@ -134,6 +171,7 @@ class GenerationService : Service() {
     companion object {
         private const val CHANNEL_ID = "tensordiff_generation"
         private const val NOTIFICATION_ID = 1001
+        private const val RESULT_NOTIFICATION_ID = 1002
         private const val WAKELOCK_TIMEOUT_MS = 30L * 60L * 1000L
     }
 }

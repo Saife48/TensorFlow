@@ -35,7 +35,6 @@ import com.tensorflow.MainViewModel
 import com.tensorflow.engine.Prefs
 import com.tensorflow.ui.SectionCard
 import com.tensorflow.ui.theme.AppTheme
-import com.tensorflow.ui.theme.ThemeConfig
 
 private val ACCENT_PRESETS = listOf(
     "Default" to null,
@@ -274,6 +273,69 @@ fun SettingsScreen(vm: MainViewModel, shell: AppShellState) {
         }
         TextButton(onClick = { showAdvanced = !showAdvanced }) {
             Text(if (showAdvanced) "Hide advanced controls" else "Show advanced controls")
+        }
+
+        // -------------------------------------------------- Backup & migration
+        if (visible("Backup restore migration export import")) {
+            SectionCard("Backup and restore", "Offline JSON backup; images are included only on request.") {
+                var includeImages by remember { mutableStateOf(false) }
+                var showBackupImport by remember { mutableStateOf(false) }
+                var backupText by remember { mutableStateOf("") }
+                var validation by remember { mutableStateOf("") }
+                var selectedCategories by remember { mutableStateOf(setOf("settings", "presets", "model_profiles", "history")) }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = {
+                        val f = com.tensorflow.engine.BackupManager.exportBackup(context, includeImages)
+                        status = "Backup written to ${f.absolutePath}"
+                    }) { Text("Export backup") }
+                    OutlinedButton(onClick = { showBackupImport = true }) { Text("Import backup") }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Include generated images (larger file)", modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                    Switch(checked = includeImages, onCheckedChange = { includeImages = it })
+                }
+                if (showBackupImport) {
+                    Spacer(Modifier.height(6.dp))
+                    OutlinedTextField(
+                        value = backupText,
+                        onValueChange = { backupText = it },
+                        label = { Text("Paste backup JSON") },
+                        minLines = 3,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = {
+                            val v = com.tensorflow.engine.BackupManager.validate(backupText)
+                            validation = v.message
+                            if (v.ok) selectedCategories = v.categories.filter { it != "images" }.toSet()
+                        }) { Text("Validate") }
+                    }
+                    if (validation.isNotBlank()) {
+                        Text(validation, style = MaterialTheme.typography.labelSmall)
+                        com.tensorflow.engine.BackupManager.validate(backupText).categories.forEach { cat ->
+                            if (cat == "images") return@forEach
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(cat, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                                Switch(
+                                    checked = cat in selectedCategories,
+                                    onCheckedChange = { on ->
+                                        selectedCategories = if (on) selectedCategories + cat else selectedCategories - cat
+                                    }
+                                )
+                            }
+                        }
+                        Text("Warning: restoring overwrites the selected categories on this device.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall)
+                        Button(onClick = {
+                            val res = com.tensorflow.engine.BackupManager.restore(context, backupText, selectedCategories)
+                            status = res.message
+                            vm.reloadSettings()
+                            vm.refreshHistory()
+                            vm.refreshPresets()
+                            if (res.ok) showBackupImport = false
+                        }) { Text("Restore selected categories") }
+                    }
+                }
+            }
         }
 
         // -------------------------------------------------- About + global reset

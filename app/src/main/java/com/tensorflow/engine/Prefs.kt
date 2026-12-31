@@ -95,10 +95,10 @@ object Prefs {
         "About" to emptySet()
     )
 
-    fun getBool(context: Context, key: String, default: Boolean): Boolean =
+    fun getBoolean(context: Context, key: String, default: Boolean): Boolean =
         context.getSharedPreferences(FILE, Context.MODE_PRIVATE).getBoolean(key, default)
 
-    fun setBool(context: Context, key: String, value: Boolean) {
+    fun setBoolean(context: Context, key: String, value: Boolean) {
         context.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putBoolean(key, value).apply()
     }
 

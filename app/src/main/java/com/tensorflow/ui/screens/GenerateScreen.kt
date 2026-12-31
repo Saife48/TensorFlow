@@ -88,12 +88,12 @@ fun GenerateScreen(
                 if (state.compactDashboard) "Live backend/device state." else "Live device/backend state. Keep this near the top for quick checks before generating.",
                 collapsible = true
             ) {
-                val snap = remember { mutableStateOf<com.tensorflow.engine.MemorySnapshot?>(null) }
+                val snap = remember { mutableStateOf<MemorySnapshot?>(null) }
                 LaunchedEffect(state.systemMonitor, state.monitorIntervalMs) {
                     if (state.systemMonitor) {
                         while (true) {
-                            snap.value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { com.tensorflow.engine.SystemMonitor.snapshot() }
-                            kotlinx.coroutines.delay(state.monitorIntervalMs.toLong())
+                            snap.value = withContext(Dispatchers.IO) { SystemMonitor.snapshot() }
+                            delay(state.monitorIntervalMs.toLong())
                         }
                     } else {
                         snap.value = null
@@ -107,21 +107,72 @@ fun GenerateScreen(
                 val m = snap.value
                 if (state.systemMonitor && m != null) {
                     Text(m.ramText(), style = MaterialTheme.typography.labelSmall)
-                    Text(m.swapText(), style = MaterialTheme.typography.labelSmall)
-                    Text(m.zramText(), style = MaterialTheme.typography.labelSmall)
-                    Text(m.rootText(), style = MaterialTheme.typography.labelSmall)
+                    Text(m.processText(), style = MaterialTheme.typography.labelSmall)
+                    if (!state.compactDashboard) {
+                        Text(m.swapText(), style = MaterialTheme.typography.labelSmall)
+                        Text(m.zramText(), style = MaterialTheme.typography.labelSmall)
+                        Text(m.cpuText(), style = MaterialTheme.typography.labelSmall)
+                        Text(m.tempText(), style = MaterialTheme.typography.labelSmall)
+                        Text(m.gpuText(), style = MaterialTheme.typography.labelSmall)
+                        Text(m.rootText(), style = MaterialTheme.typography.labelSmall)
+                    }
+                    if (state.highMemoryWarnings && m.ramTotalKb > 0 &&
+                        m.ramUsedKb.toDouble() / m.ramTotalKb > 0.85
+                    ) {
+                        Text(
+                            "High memory use (>85%). Consider a smaller resolution or fewer steps.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                    if (state.highMemoryWarnings && (m.cpuTempC ?: 0f) >= 50f) {
+                        Text(
+                            "Elevated reported temperature (${String.format("%.1f", m.cpuTempC!!)} °C); performance may throttle.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
                 } else {
-                    Text("Enable System resource monitor in Settings for RAM/swap/zRAM details.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("Enable Resource monitor in Settings for RAM/CPU/thermal details.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+
+            // -------------------------------------------------- Compatibility (real checks only)
+            SectionCard(
+                "Compatibility check",
+                collapsible = true,
+                initiallyExpanded = false
+            ) {
+                val report = com.tensorflow.engine.CapabilityCheck.inspect(
+                    modelPath = state.modelPath,
+                    diffusionModelPath = state.diffusionModelPath,
+                    clipLPath = state.clipLPath,
+                    clipGPath = state.clipGPath,
+                    t5xxlPath = state.t5xxlPath,
+                    vaePath = state.vaePath,
+                    backend = state.backend,
+                    devicesText = state.devicesText,
+                    loras = state.loras
+                )
+                Text("Format: ${report.format} · ${report.architectureHint}", style = MaterialTheme.typography.bodySmall)
+                Text("Backend available: ${if (report.backendAvailable) "yes" else "no (CPU fallback)"}", style = MaterialTheme.typography.bodySmall)
+                Text("Required files: ${report.requiredFiles.size}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (report.warnings.isEmpty()) {
+                    Text("No compatibility warnings detected.", style = MaterialTheme.typography.labelSmall)
+                } else {
+                    report.warnings.forEach { w ->
+                        Text("• $w", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
+                    }
                 }
             }
 
             // -------------------------------------------------- Backend
             SectionCard(
                 "Compute backend",
-                collapsible = true,
                 "Choose where the diffusion math runs. Vulkan is the recommended default for " +
                     "the Mali-G710 GPU. If the GPU driver misbehaves (artifacts, crashes), " +
-                    "switch to OpenCL or fall back to the CPU. The model reloads on switch."
+                    "switch to OpenCL or fall back to the CPU. The model reloads on switch.",
+                collapsible = true
             ) {
                 Row(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
@@ -279,10 +330,10 @@ fun GenerateScreen(
             // -------------------------------------------------- Presets
             SectionCard(
                 "Presets",
-                collapsible = true,
-                initiallyExpanded = false,
                 "Save the current settings as a named preset and reapply it later. " +
-                    "The Default preset restores the built-in defaults and cannot be deleted."
+                    "The Default preset restores the built-in defaults and cannot be deleted.",
+                collapsible = true,
+                initiallyExpanded = false
             ) {
                 var presetName by remember { mutableStateOf("") }
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -325,31 +376,20 @@ fun GenerateScreen(
             }
 
             // -------------------------------------------------- Prompt
-            SectionCard("Prompt studio", collapsible = true) {
-                OutlinedTextField(
-                    value = state.prompt,
-                    onValueChange = { v -> vm.update { it.copy(prompt = v) } },
-                    label = { Text("Prompt") },
-                    minLines = 2,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Spacer(Modifier.height(6.dp))
-                OutlinedTextField(
-                    value = state.negative,
-                    onValueChange = { v -> vm.update { it.copy(negative = v) } },
-                    label = { Text("Negative prompt") },
-                    minLines = 2,
-                    modifier = Modifier.fillMaxWidth()
-                )
-
+            SectionCard(
+                "Prompt studio",
+                collapsible = true,
+                initiallyExpanded = true
+            ) {
+                PromptStudio(vm, state.showInfoIcons, state.recentPrompts)
             }
 
             // -------------------------------------------------- Parameters
             SectionCard(
                 "Generation parameters",
-                collapsible = true,
                 "Resolution, sampling steps, CFG guidance and seed control the generation. " +
-                    "Tap the '?' icons for details on each parameter."
+                    "Tap the '?' icons for details on each parameter.",
+                collapsible = true
             ) {
                 InfoSliderRow(
                     "Width", "Output image width. Multiples of 64 work best with Stable Diffusion 1.x/2.x. Bigger costs more RAM and time.",

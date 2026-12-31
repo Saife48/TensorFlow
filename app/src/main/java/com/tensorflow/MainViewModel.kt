@@ -24,6 +24,7 @@ import com.tensorflow.engine.LoraSelection
 import com.tensorflow.engine.MaskStroke
 import com.tensorflow.engine.ModelProfileStore
 import com.tensorflow.engine.NativeSD
+import com.tensorflow.engine.PromptStore
 import com.tensorflow.engine.Preset
 import com.tensorflow.engine.PresetStore
 import com.tensorflow.engine.Prefs
@@ -116,7 +117,8 @@ data class AppState(
 
     // Stores
     val history: List<HistoryEntry> = emptyList(),
-    val presets: List<Preset> = emptyList()
+    val presets: List<Preset> = emptyList(),
+    val recentPrompts: List<String> = emptyList()
 )
 
 class MainViewModel(app: Application) : AndroidViewModel(app) {
@@ -135,7 +137,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             autoHistory = Prefs.getBoolean(app, Prefs.AUTO_HISTORY, true),
             galleryAutoSave = Prefs.getBoolean(app, Prefs.GALLERY_AUTO_SAVE, false),
             galleryDir = Prefs.getString(app, Prefs.GALLERY_DIR, "Pictures/TensorFlow"),
-            backgroundGeneration = Prefs.getBoolean(app, Prefs.BACKGROUND_GENERATION, true),
+            backgroundGeneration = Prefs.getBoolean(app, Prefs.BACKGROUND_GEN, true),
             systemMonitor = Prefs.getBoolean(app, Prefs.SYSTEM_MONITOR, true),
             autoModelProfiles = Prefs.getBoolean(app, Prefs.AUTO_MODEL_PROFILES, true),
             showInfoIcons = Prefs.getBoolean(app, Prefs.SHOW_INFO_ICONS, true),
@@ -150,7 +152,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             compactDashboard = Prefs.getBoolean(app, Prefs.COMPACT_DASHBOARD, false),
             highMemoryWarnings = Prefs.getBoolean(app, Prefs.HIGH_MEMORY_WARNINGS, true),
             setupCompleted = Prefs.getBoolean(app, Prefs.SETUP_COMPLETED, false),
-            themeConfig = ThemeStore.load(app)
+            themeConfig = ThemeStore.load(app),
+            recentPrompts = PromptStore.loadRecents(app)
         )
         refreshPresets()
         refreshHistory()
@@ -159,7 +162,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             val devices = withContext(Dispatchers.IO) { NativeSD.listDevices() }
             val info = withContext(Dispatchers.IO) { NativeSD.systemInfo() }
             val version = withContext(Dispatchers.IO) { NativeSD.version() }
-            refreshHistory()
             val preferred = when {
                 state.backend.isAvailable(devices) -> state.backend
                 Backend.VULKAN.isAvailable(devices) -> Backend.VULKAN
@@ -228,6 +230,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             }
             return
         }
+        val recentPrompts = if (s.op == GenEngine.OP_GENERATE && state.prompt.isNotBlank()) {
+            PromptStore.addRecent(app, state.prompt)
+        } else state.recentPrompts
         LogStore.i("engine", "${s.op} finished: ${res.width}x${res.height}")
         val wasUpscale = lastRunWasUpscale
         val autoHistory = state.autoHistory
@@ -259,6 +264,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             resultW = res.width,
             resultH = res.height,
             history = if (autoHistory) history else state.history,
+            recentPrompts = recentPrompts,
             savedUri = savedUri ?: state.savedUri,
             error = galleryError
         )
@@ -347,7 +353,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             autoHistory = Prefs.getBoolean(app, Prefs.AUTO_HISTORY, true),
             galleryAutoSave = Prefs.getBoolean(app, Prefs.GALLERY_AUTO_SAVE, false),
             galleryDir = Prefs.getString(app, Prefs.GALLERY_DIR, "Pictures/TensorFlow"),
-            backgroundGeneration = Prefs.getBoolean(app, Prefs.BACKGROUND_GENERATION, true),
+            backgroundGeneration = Prefs.getBoolean(app, Prefs.BACKGROUND_GEN, true),
             systemMonitor = Prefs.getBoolean(app, Prefs.SYSTEM_MONITOR, true),
             autoModelProfiles = Prefs.getBoolean(app, Prefs.AUTO_MODEL_PROFILES, true),
             showInfoIcons = Prefs.getBoolean(app, Prefs.SHOW_INFO_ICONS, true),
@@ -713,7 +719,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     // Presets
     // -------------------------------------------------------------------------
 
-    private fun refreshPresets() {
+    fun refreshPresets() {
         state = state.copy(presets = PresetStore.list(app))
     }
 
@@ -829,7 +835,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             appendLine("sampler=${s.sampler} scheduler=${s.scheduler} strength=${s.strength} flash_attn=${s.flashAttn}")
             appendLine("init_image=${s.initImage != null} mask_strokes=${s.maskStrokes.size} mask_inverted=${s.maskInverted}")
             appendLine("loras=${s.loras.joinToString { it.path.substringAfterLast('/') + ':' + it.weight + ':' + (if(it.enabled) "on" else "off") }}")
-            appendLine("background_generation=${s.backgroundGeneration} auto_history=${s.autoHistory} preview=${s.showPreview}")
+            appendLine("background_generation=${s.backgroundGeneration} auto_history=${s.autoHistory} gallery_auto_save=${s.galleryAutoSave} gallery_dir=${s.galleryDir} preview=${s.showPreview}")
+            appendLine("theme=${s.themeConfig.theme.id} font_scale=${s.themeConfig.fontScale} high_contrast=${s.themeConfig.highContrast} reduced_motion=${s.themeConfig.reducedMotion}")
+            appendLine("monitor=${s.systemMonitor} interval_ms=${s.monitorIntervalMs} compact_dashboard=${s.compactDashboard} compact_layout=${s.compactLayout}")
+            appendLine("developer_mode=${s.developerMode} verbose_logging=${s.verboseLogging} diagnostic_overlay=${s.diagnosticOverlay}")
+            appendLine("notify=completion:${s.notifyCompletion},progress:${s.notifyProgress},error:${s.notifyError}")
             append("devices=${s.devicesText.replace("\n"," | ")}")
         }
     }

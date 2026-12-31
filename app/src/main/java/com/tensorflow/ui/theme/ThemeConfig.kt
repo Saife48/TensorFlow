@@ -23,8 +23,7 @@ data class ThemeConfig(
     val accentArgb: Int? = null,
     val fontScale: Float = 1.0f,
     val highContrast: Boolean = false,
-    val reducedMotion: Boolean = false,
-    val compact: Boolean = false
+    val reducedMotion: Boolean = false
 )
 
 object ThemeStore {
@@ -34,8 +33,7 @@ object ThemeStore {
         fontScale = Prefs.getString(context, Prefs.FONT_SCALE, "1.0").toFloatOrNull()
             ?.coerceIn(0.85f, 1.35f) ?: 1.0f,
         highContrast = Prefs.getBoolean(context, Prefs.HIGH_CONTRAST, false),
-        reducedMotion = Prefs.getBoolean(context, Prefs.REDUCED_MOTION, false),
-        compact = Prefs.getBoolean(context, Prefs.COMPACT_LAYOUT, false)
+        reducedMotion = Prefs.getBoolean(context, Prefs.REDUCED_MOTION, false)
     )
 
     fun save(context: Context, config: ThemeConfig) {
@@ -44,7 +42,6 @@ object ThemeStore {
         Prefs.setString(context, Prefs.FONT_SCALE, config.fontScale.toString())
         Prefs.setBoolean(context, Prefs.HIGH_CONTRAST, config.highContrast)
         Prefs.setBoolean(context, Prefs.REDUCED_MOTION, config.reducedMotion)
-        Prefs.setBoolean(context, Prefs.COMPACT_LAYOUT, config.compact)
     }
 
     private fun String.toIntOrNullRadix(): Int? =

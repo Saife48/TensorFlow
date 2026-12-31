@@ -10,7 +10,11 @@ data class MemorySnapshot(
     val zramPresent: Boolean,
     val zramSizeKb: Long,
     val zramUsedKb: Long,
-    val rootAvailable: Boolean
+    val rootAvailable: Boolean,
+    val loadAvg: String = "unavailable",
+    val processRssKb: Long = 0L,
+    val cpuTempC: Float? = null,
+    val gpuInfo: String = "unavailable"
 ) {
     val ramUsedKb: Long get() = (ramTotalKb - ramAvailKb).coerceAtLeast(0)
 
@@ -35,6 +39,19 @@ data class MemorySnapshot(
 
     fun rootText(): String =
         if (rootAvailable) "Root: su binary present (commands may work)" else "Root: not available"
+
+    fun cpuText(): String =
+        if (loadAvg == "unavailable") "CPU utilization: unavailable" else "CPU load average (1/5/15m): $loadAvg"
+
+    fun processText(): String =
+        if (processRssKb > 0) "App process RSS: %.1f MB".format(processRssKb / 1024.0)
+        else "App process RSS: unavailable"
+
+    fun tempText(): String =
+        cpuTempC?.let { "Thermal zone: %.1f °C (device-reported, approximate)".format(it) }
+            ?: "Temperature: unavailable on this device"
+
+    fun gpuText(): String = "GPU: $gpuInfo"
 }
 
 /**
@@ -84,8 +101,58 @@ object SystemMonitor {
             zramPresent = zramPresent,
             zramSizeKb = zramSize,
             zramUsedKb = zramUsed,
-            rootAvailable = rootAvailable()
+            rootAvailable = rootAvailable(),
+            loadAvg = readLoadAvg(),
+            processRssKb = readProcessRssKb(),
+            cpuTempC = readCpuTempC(),
+            gpuInfo = readGpuInfo()
         )
+    }
+
+    private fun readLoadAvg(): String = try {
+        File("/proc/loadavg").readText().trim().split(Regex("\\s+")).take(3).joinToString(" / ")
+    } catch (_: Throwable) {
+        "unavailable"
+    }
+
+    private fun readProcessRssKb(): Long = try {
+        File("/proc/self/status").useLines { lines ->
+            lines.firstOrNull { it.startsWith("VmRSS:") }
+                ?.substringAfter(':')?.trim()?.split(Regex("\\s+"))?.firstOrNull()
+                ?.toLongOrNull() ?: 0L
+        }
+    } catch (_: Throwable) {
+        0L
+    }
+
+    /** Best-effort thermal-zone reading. Returns null if no accessible sensor exists. */
+    private fun readCpuTempC(): Float? {
+        val dir = File("/sys/class/thermal")
+        val zones = try { dir.listFiles()?.filter { it.name.startsWith("thermal_zone") } } catch (_: Throwable) { null }
+            ?: return null
+        for (zone in zones.sortedBy { it.name }) {
+            val type = readTextFile(File(zone, "type"))?.trim().orEmpty()
+            if (!type.contains("cpu", ignoreCase = true) && !type.contains("soc", ignoreCase = true)) continue
+            val milli = readLongFile(File(zone, "temp")) ?: continue
+            // Some expose millidegrees C, others degrees C.
+            return if (milli > 1000) milli / 1000f else milli.toFloat()
+        }
+        return null
+    }
+
+    private fun readGpuInfo(): String {
+        val paths = listOf("/sys/class/kgsl/kgsl-3d0/gpu_model", "/sys/class/drm/card0/device/vendor")
+        for (p in paths) {
+            val v = readTextFile(File(p))?.trim()
+            if (!v.isNullOrBlank()) return v.take(60)
+        }
+        return "unavailable (no reliable sysfs node)"
+    }
+
+    private fun readTextFile(f: File): String? = try {
+        if (f.exists()) f.readText() else null
+    } catch (_: Throwable) {
+        null
     }
 
     private fun parseMeminfo(): Map<String, Long> {

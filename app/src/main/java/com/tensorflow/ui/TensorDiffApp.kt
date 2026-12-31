@@ -62,6 +62,7 @@ import com.tensorflow.ui.screens.GenerateScreen
 import com.tensorflow.ui.screens.HistoryScreen
 import com.tensorflow.ui.screens.ModelsScreen
 import com.tensorflow.ui.screens.SettingsScreen
+import com.tensorflow.ui.screens.SetupWizardDialog
 import com.tensorflow.ui.theme.TensorFlowTheme
 import kotlinx.coroutines.launch
 import java.io.File
@@ -196,14 +197,6 @@ private fun AppShell(vm: MainViewModel) {
     val currentRoute = navBackStackEntry?.destination?.route ?: AppRoute.Generate.route
     val destinations = listOf(AppRoute.Generate, AppRoute.History, AppRoute.Models, AppRoute.Settings)
 
-    var showLogs by remember { mutableStateOf(false) }
-    if (showLogs) {
-        LogViewerDialog(
-            onDismiss = { showLogs = false },
-            settingsSummary = { vm.logSettingsSummary() }
-        )
-    }
-
     val shell = AppShellState(
         modelFiles = modelFiles,
         activeModelDir = activeModelDir,
@@ -218,6 +211,21 @@ private fun AppShell(vm: MainViewModel) {
         requestNotifications = { notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) },
         scrollToTop = { scope.launch { scrollState.animateScrollTo(0) } }
     )
+
+    var showLogs by remember { mutableStateOf(false) }
+    var showWizard by remember { mutableStateOf(false) }
+    LaunchedEffect(state.setupCompleted) {
+        if (!state.setupCompleted) showWizard = true
+    }
+    if (showWizard) {
+        SetupWizardDialog(vm, shell, onDismiss = { showWizard = false })
+    }
+    if (showLogs) {
+        LogViewerDialog(
+            onDismiss = { showLogs = false },
+            settingsSummary = { vm.logSettingsSummary() }
+        )
+    }
 
     Scaffold(
         topBar = {
