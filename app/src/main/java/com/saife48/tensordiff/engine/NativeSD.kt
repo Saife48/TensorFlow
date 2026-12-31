@@ -19,11 +19,19 @@ object NativeSD {
      * Creates a generation context. `backend` is a backend assignment string such as
      * "cpu", "Vulkan0" or "OpenCL0" (see [listDevices]). Model weights are loaded
      * lazily on the first generation.
+     *
+     * For split-component models (e.g. SDXL/Flux GGUF UNet + separate text encoders),
+     * pass the component paths via [diffusionModelPath]/[clipLPath]/[clipGPath]/[t5xxlPath]
+     * and leave [modelPath] empty. For single-file checkpoints, pass [modelPath].
      */
     external fun nativeCreateContext(
         modelPath: String,
         vaePath: String,
         backend: String,
+        diffusionModelPath: String,
+        clipLPath: String,
+        clipGPath: String,
+        t5xxlPath: String,
         threads: Int,
         flashAttn: Boolean,
         listener: ProgressListener?

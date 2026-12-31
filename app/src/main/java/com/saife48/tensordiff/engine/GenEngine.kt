@@ -69,12 +69,22 @@ object GenEngine {
     val isRunning: Boolean get() = _state.value is EngineState.Running
 
     /** Cached model context, created on first use. Runs on the worker thread only. */
-    fun ensureContext(modelPath: String, vaePath: String, backend: String, flashAttn: Boolean): Long {
-        val key = "$modelPath|$vaePath|$backend|$flashAttn"
+    fun ensureContext(
+        modelPath: String,
+        vaePath: String,
+        backend: String,
+        diffusionModelPath: String = "",
+        clipLPath: String = "",
+        clipGPath: String = "",
+        t5xxlPath: String = "",
+        flashAttn: Boolean = false
+    ): Long {
+        val key = "$modelPath|$vaePath|$backend|$diffusionModelPath|$clipLPath|$clipGPath|$t5xxlPath|$flashAttn"
         if (ctxHandle != 0L && ctxKey == key) return ctxHandle
         closeContext()
         ctxHandle = NativeSD.nativeCreateContext(
             modelPath, vaePath, backend,
+            diffusionModelPath, clipLPath, clipGPath, t5xxlPath,
             Runtime.getRuntime().availableProcessors().coerceIn(2, 8),
             flashAttn,
             progressListener
@@ -118,7 +128,11 @@ object GenEngine {
         executor.execute {
             val result: Result<GenResult> = try {
                 val p = req.params
-                val handle = ensureContext(p.modelPath, p.vaePath, p.backend, p.flashAttn)
+                val handle = ensureContext(
+                    p.modelPath, p.vaePath, p.backend,
+                    p.diffusionModelPath, p.clipLPath, p.clipGPath, p.t5xxlPath,
+                    p.flashAttn
+                )
                 Result.success(
                     NativeSD.nativeGenerate(
                         handle, p.prompt, p.negative, p.width, p.height, p.steps, p.cfg,

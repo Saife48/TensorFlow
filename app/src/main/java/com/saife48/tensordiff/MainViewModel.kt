@@ -42,6 +42,10 @@ data class AppState(
     // Model
     val modelPath: String = "",
     val vaePath: String = "",
+    val diffusionModelPath: String = "",
+    val clipLPath: String = "",
+    val clipGPath: String = "",
+    val t5xxlPath: String = "",
     val hasModelProfile: Boolean = false,
     val loras: List<LoraSelection> = emptyList(),
 
@@ -414,6 +418,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             modelPath = state.modelPath,
             vaePath = state.vaePath,
             backend = state.backend.resolve(state.devicesText),
+            diffusionModelPath = state.diffusionModelPath,
+            clipLPath = state.clipLPath,
+            clipGPath = state.clipGPath,
+            t5xxlPath = state.t5xxlPath,
             prompt = state.prompt,
             negative = state.negative,
             width = state.width,
@@ -440,8 +448,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun generate() {
         val s = state
         if (s.busy || GenEngine.isRunning) return
-        if (s.modelPath.isBlank() || !File(s.modelPath).exists()) {
-            state = s.copy(error = "Select a valid model file (.gguf or .safetensors) first")
+        val hasMain = s.modelPath.isNotBlank() && File(s.modelPath).exists()
+        val hasDiff = s.diffusionModelPath.isNotBlank() && File(s.diffusionModelPath).exists()
+        if (!hasMain && !hasDiff) {
+            state = s.copy(error = "Select a model file, or set a diffusion model path for split-component models")
             return
         }
 

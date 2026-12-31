@@ -59,7 +59,7 @@ bash scripts/fetch_sd.sh           # downloads third_party/ stable-diffusion.cpp
 ./gradlew :app:assembleDebug
 ```
 
-The APK ends up at `app/build/outputs/apk/debug/TensorFlow-v1.1.0.apk` (name tracks the version).
+The APK ends up at `app/build/outputs/apk/debug/TensorFlow-v1.1.1.apk` (name tracks the version).
 
 ## CI
 

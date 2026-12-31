@@ -24,6 +24,12 @@ data class GenParams(
     val modelPath: String = "",
     val vaePath: String = "",
     val backend: String = "",
+    // Split-component loading (optional). For UNet-only GGUF workflows pass
+    // diffusionModelPath (+ clip/text-encoder paths as needed) and leave modelPath empty.
+    val diffusionModelPath: String = "",
+    val clipLPath: String = "",
+    val clipGPath: String = "",
+    val t5xxlPath: String = "",
     val prompt: String = "a photo of a cat, highly detailed",
     val negative: String = "blurry, low quality, watermark",
     val width: Int = 512,
@@ -45,6 +51,10 @@ data class GenParams(
         put("modelPath", modelPath)
         put("vaePath", vaePath)
         put("backend", backend)
+        put("diffusionModelPath", diffusionModelPath)
+        put("clipLPath", clipLPath)
+        put("clipGPath", clipGPath)
+        put("t5xxlPath", t5xxlPath)
         put("prompt", prompt)
         put("negative", negative)
         put("width", width)
@@ -91,6 +101,10 @@ data class GenParams(
                 modelPath = o.optString("modelPath", ""),
                 vaePath = o.optString("vaePath", ""),
                 backend = o.optString("backend", ""),
+                diffusionModelPath = o.optString("diffusionModelPath", ""),
+                clipLPath = o.optString("clipLPath", ""),
+                clipGPath = o.optString("clipGPath", ""),
+                t5xxlPath = o.optString("t5xxlPath", ""),
                 prompt = o.optString("prompt", ""),
                 negative = o.optString("negative", ""),
                 width = o.optInt("width", 512),

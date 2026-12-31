@@ -259,6 +259,48 @@ fun TensorDiffApp(vm: MainViewModel = viewModel()) {
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
+
+                var showAdvancedModel by remember { mutableStateOf(false) }
+                TextButton(onClick = { showAdvancedModel = !showAdvancedModel }) {
+                    Text(if (showAdvancedModel) "Hide split-component paths" else "Split-component model paths (advanced)")
+                }
+                if (showAdvancedModel) {
+                    Text(
+                        "For UNet-only / split GGUF workflows. Leave Model path empty and set the " +
+                            "diffusion model + text-encoder paths you need (SDXL: clip_l + clip_g; Flux: clip_l + t5xxl). " +
+                            "For normal single-file .safetensors/.gguf checkpoints, leave these empty.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value = state.diffusionModelPath,
+                        onValueChange = { v -> vm.update { it.copy(diffusionModelPath = v) } },
+                        label = { Text("Diffusion model path (UNet, optional)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = state.clipLPath,
+                        onValueChange = { v -> vm.update { it.copy(clipLPath = v) } },
+                        label = { Text("CLIP-L path (optional)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = state.clipGPath,
+                        onValueChange = { v -> vm.update { it.copy(clipGPath = v) } },
+                        label = { Text("CLIP-G path (optional, SDXL)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = state.t5xxlPath,
+                        onValueChange = { v -> vm.update { it.copy(t5xxlPath = v) } },
+                        label = { Text("T5XXL path (optional, Flux/SD3)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
                 Spacer(Modifier.height(4.dp))
                 Row(
                     verticalAlignment = Alignment.CenterVertically,

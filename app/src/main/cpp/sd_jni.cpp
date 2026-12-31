@@ -211,10 +211,15 @@ extern "C" JNIEXPORT jlong JNICALL
 Java_com_saife48_tensordiff_engine_NativeSD_nativeCreateContext(
         JNIEnv* env, jobject /*thiz*/,
         jstring jModelPath, jstring jVaePath, jstring jBackend,
+        jstring jDiffusionModelPath, jstring jClipLPath, jstring jClipGPath, jstring jT5xxlPath,
         jint jThreads, jboolean jFlashAttn, jobject jListener) {
     const std::string model_path = jstring_to_std(env, jModelPath);
     const std::string vae_path = jstring_to_std(env, jVaePath);
     const std::string backend = jstring_to_std(env, jBackend);
+    const std::string diffusion_model_path = jstring_to_std(env, jDiffusionModelPath);
+    const std::string clip_l_path = jstring_to_std(env, jClipLPath);
+    const std::string clip_g_path = jstring_to_std(env, jClipGPath);
+    const std::string t5xxl_path = jstring_to_std(env, jT5xxlPath);
 
     sd_ctx_opt_t* opt = sd_ctx_opt_create();
     if (!opt) {
@@ -222,7 +227,22 @@ Java_com_saife48_tensordiff_engine_NativeSD_nativeCreateContext(
         return 0;
     }
 
-    bool ok = sd_opt_set_string(opt, "model_path", model_path.c_str()) == SD_STATUS_OK;
+    bool ok = true;
+    if (!model_path.empty()) {
+        ok = sd_opt_set_string(opt, "model_path", model_path.c_str()) == SD_STATUS_OK;
+    }
+    if (ok && !diffusion_model_path.empty()) {
+        ok = sd_opt_set_string(opt, "diffusion_model_path", diffusion_model_path.c_str()) == SD_STATUS_OK;
+    }
+    if (ok && !clip_l_path.empty()) {
+        ok = sd_opt_set_string(opt, "clip_l_path", clip_l_path.c_str()) == SD_STATUS_OK;
+    }
+    if (ok && !clip_g_path.empty()) {
+        ok = sd_opt_set_string(opt, "clip_g_path", clip_g_path.c_str()) == SD_STATUS_OK;
+    }
+    if (ok && !t5xxl_path.empty()) {
+        ok = sd_opt_set_string(opt, "t5xxl_path", t5xxl_path.c_str()) == SD_STATUS_OK;
+    }
     if (ok && !vae_path.empty()) {
         ok = sd_opt_set_string(opt, "vae_path", vae_path.c_str()) == SD_STATUS_OK;
     }
@@ -250,8 +270,9 @@ Java_com_saife48_tensordiff_engine_NativeSD_nativeCreateContext(
         sd_progress_options_t popts = default_progress_options();
         sd_ctx_set_progress_callback(ctx, progress_cb, &handle->progress, &popts);
     }
-    LOGI("Context created: model=%s backend=%s threads=%d flash_attn=%d",
-         model_path.c_str(), backend.c_str(), (int) jThreads, (int) jFlashAttn);
+    LOGI("Context created: model=%s diffusion=%s clip_l=%s clip_g=%s t5xxl=%s vae=%s backend=%s threads=%d flash_attn=%d",
+         model_path.c_str(), diffusion_model_path.c_str(), clip_l_path.c_str(), clip_g_path.c_str(),
+         t5xxl_path.c_str(), vae_path.c_str(), backend.c_str(), (int) jThreads, (int) jFlashAttn);
     return reinterpret_cast<jlong>(handle);
 }
 
