@@ -70,7 +70,7 @@ data class AppState(
 
     // Image-to-image
     val initImage: Bitmap? = null,
-    val initChw: ByteArray? = null,
+    val initRgb: ByteArray? = null,
     val initW: Int = 0,
     val initH: Int = 0,
 
@@ -240,7 +240,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val galleryDir = state.galleryDir
         val runParams = lastRunParams
         val (bmp, history, savedUri) = withContext(Dispatchers.Default) {
-            val b = ImageUtils.chwToBitmap(res.pixels, res.width, res.height)
+            val b = ImageUtils.rgbToBitmap(res.pixels, res.width, res.height)
             var hist: List<HistoryEntry> = emptyList()
             if (autoHistory) {
                 val params = (runParams ?: currentParams(upscaled = wasUpscale))
@@ -432,16 +432,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             try {
                 val pair = withContext(Dispatchers.IO) {
                     val bmp = ImageUtils.loadScaled(getApplication(), uri)
-                    if (bmp == null) null else bmp to ImageUtils.bitmapToChw(bmp)
+                    if (bmp == null) null else bmp to ImageUtils.bitmapToRgb(bmp)
                 }
                 if (pair == null) {
                     state = state.copy(error = "Could not decode the selected image")
                     return@launch
                 }
-                val (bmp, chw) = pair
+                val (bmp, rgb) = pair
                 state = state.copy(
                     initImage = bmp,
-                    initChw = chw,
+                    initRgb = rgb,
                     initW = bmp.width,
                     initH = bmp.height,
                     maskStrokes = emptyList(),
@@ -455,7 +455,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun clearInitImage() {
         state = state.copy(
-            initImage = null, initChw = null, initW = 0, initH = 0,
+            initImage = null, initRgb = null, initW = 0, initH = 0,
             maskStrokes = emptyList()
         )
     }
@@ -492,7 +492,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         state = state.copy(maskInverted = inverted)
     }
 
-    /** Rasterizes the painted strokes into a planar U8 mask (255 = repaint). */
+    /** Rasterizes the painted strokes into a packed RGB U8 mask (255 = repaint). */
     private fun rasterizeMask(): ByteArray? {
         val s = state
         val w = s.initW
@@ -514,14 +514,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             }
             val px = IntArray(w * h)
             bmp.getPixels(px, 0, w, 0, 0, w, h)
-            val plane = w * h
-            val out = ByteArray(3 * plane)
-            for (i in 0 until plane) {
-                val white = (px[i] ushr 24) > 127
-                val v = if (white xor s.maskInverted) 255 else 0
-                out[i] = v.toByte()
-                out[plane + i] = v.toByte()
-                out[2 * plane + i] = v.toByte()
+            val out = ByteArray(3 * px.size)
+            var o = 0
+            for (c in px) {
+                val white = (c ushr 24) > 127
+                val v = if (white xor s.maskInverted) 255.toByte() else 0.toByte()
+                out[o++] = v
+                out[o++] = v
+                out[o++] = v
             }
             out
         } catch (_: Throwable) {
@@ -620,7 +620,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val w = round64(snapshot.width)
         val h = round64(snapshot.height)
         val loras = snapshot.loras.filter { it.enabled }
-        val maskChw = if (snapshot.initImage != null) rasterizeMask() else null
+        val maskRgb = if (snapshot.initImage != null) rasterizeMask() else null
         val params = currentParams().copy(width = w, height = h, seed = seed)
         lastRunParams = params
         lastRunWasUpscale = false
@@ -629,10 +629,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val request = com.tensorflow.engine.GenerateRequest(
             params = params,
             seed = seed,
-            initChw = snapshot.initChw,
+            initRgb = snapshot.initRgb,
             initW = snapshot.initW,
             initH = snapshot.initH,
-            maskChw = maskChw,
+            maskRgb = maskRgb,
             loraPaths = loras.map { it.path }.toTypedArray(),
             loraMults = loras.map { it.weight }.toFloatArray()
         )
@@ -660,14 +660,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         lastRunWasUpscale = true
         lastRunParams = currentParams(upscaled = true)
         LogStore.i("engine", "Upscale start model='${snapshot.upscalerModel}' backend='${snapshot.backend.resolve(snapshot.devicesText)}' tile=${snapshot.upscaleTile} src=${bmp.width}x${bmp.height}")
-        val chw = ImageUtils.bitmapToChw(bmp)
+        val rgb = ImageUtils.bitmapToRgb(bmp)
         val device = snapshot.backend.resolve(snapshot.devicesText)
         GenEngine.upscale(
             app,
             snapshot.upscalerModel,
             device,
             snapshot.upscaleTile,
-            chw,
+            rgb,
             bmp.width,
             bmp.height,
             snapshot.backgroundGeneration

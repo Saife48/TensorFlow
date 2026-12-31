@@ -28,10 +28,10 @@ data class EngineProgress(
 data class GenerateRequest(
     val params: GenParams,
     val seed: Long,
-    val initChw: ByteArray?,
+    val initRgb: ByteArray?,
     val initW: Int,
     val initH: Int,
-    val maskChw: ByteArray?,
+    val maskRgb: ByteArray?,
     val loraPaths: Array<String>,
     val loraMults: FloatArray
 )
@@ -172,7 +172,7 @@ object GenEngine {
                     NativeSD.nativeGenerate(
                         handle, p.prompt, p.negative, p.width, p.height, p.steps, p.cfg,
                         req.seed, p.sampler, p.scheduler, p.strength,
-                        req.initChw, req.initW, req.initH, req.maskChw,
+                        req.initRgb, req.initW, req.initH, req.maskRgb,
                         req.loraPaths, req.loraMults
                     )
                 )
@@ -190,7 +190,7 @@ object GenEngine {
         modelPath: String,
         backend: String,
         tileSize: Int,
-        chw: ByteArray,
+        rgb: ByteArray,
         w: Int,
         h: Int,
         startService: Boolean
@@ -205,7 +205,7 @@ object GenEngine {
                     NativeSD.nativeUpscale(
                         modelPath, backend,
                         Runtime.getRuntime().availableProcessors().coerceIn(2, 8),
-                        tileSize, chw, w, h, progressListener
+                        tileSize, rgb, w, h, progressListener
                     )
                 )
             } catch (t: Throwable) {

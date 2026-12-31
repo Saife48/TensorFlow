@@ -241,7 +241,9 @@ struct SDContext {
     ProgressSink progress;
 };
 
-static sd_tensor_t* chw_tensor_from_java(JNIEnv* env, jbyteArray arr, int w, int h) {
+// sd.cpp U8 image tensors have shape [3,W,H] but store packed interleaved RGB bytes
+// (row stride W*3), so the Java byte array is passed through without channel transposition.
+static sd_tensor_t* rgb_tensor_from_java(JNIEnv* env, jbyteArray arr, int w, int h) {
     if (!arr || w <= 0 || h <= 0) return nullptr;
     const size_t bytes = (size_t) 3 * (size_t) w * (size_t) h;
     if ((size_t) env->GetArrayLength(arr) != bytes) return nullptr;
@@ -255,7 +257,7 @@ static sd_tensor_t* chw_tensor_from_java(JNIEnv* env, jbyteArray arr, int w, int
     return sd_tensor_create(SD_TENSOR_U8, 3, shape, data.data(), bytes);
 }
 
-// Wraps the first image of a result (U8 [C,W,H]) into a GenResult.
+// Wraps the first image of a result (U8 [3,W,H] packed RGB) into a GenResult.
 static jobject result_to_java(JNIEnv* env, sd_result_t* result) {
     if (!result) return nullptr;
     if (sd_result_get_kind(result) != SD_RESULT_IMAGE) {
@@ -472,7 +474,7 @@ Java_com_tensorflow_engine_NativeSD_nativeGenerate(
     if (ok && !scheduler.empty()) ok = sd_opt_set_string(opt, "sample.scheduler", scheduler.c_str()) == SD_STATUS_OK;
 
     if (ok && jInitImage) {
-        init_tensor = chw_tensor_from_java(env, jInitImage, jInitW, jInitH);
+        init_tensor = rgb_tensor_from_java(env, jInitImage, jInitW, jInitH);
         if (!init_tensor) {
             ok = false;
             throw_runtime(env, "Invalid init image for image-to-image");
@@ -489,7 +491,7 @@ Java_com_tensorflow_engine_NativeSD_nativeGenerate(
             ok = false;
             throw_runtime(env, "Inpainting mask requires an initial image");
         } else {
-            mask_tensor = chw_tensor_from_java(env, jMaskImage, jInitW, jInitH);
+            mask_tensor = rgb_tensor_from_java(env, jMaskImage, jInitW, jInitH);
             if (!mask_tensor) {
                 ok = false;
                 throw_runtime(env, "Invalid inpainting mask");
@@ -585,7 +587,7 @@ Java_com_tensorflow_engine_NativeSD_nativeUpscale(
         sd_upscaler_set_progress_callback(upscaler, progress_cb, &sink, &popts);
     }
     if (ok) {
-        input = chw_tensor_from_java(env, jImage, jWidth, jHeight);
+        input = rgb_tensor_from_java(env, jImage, jWidth, jHeight);
         ok = input != nullptr;
         if (!ok) throw_runtime(env, "Invalid input image for upscaling");
     }

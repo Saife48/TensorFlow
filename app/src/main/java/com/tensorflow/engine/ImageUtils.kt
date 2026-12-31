@@ -13,31 +13,32 @@ import java.io.File
 
 object ImageUtils {
 
-    /** Converts an ARGB bitmap to planar RGB (CHW U8), the layout used by sd.cpp tensors. */
-    fun bitmapToChw(bitmap: Bitmap): ByteArray {
-        val w = bitmap.width
-        val h = bitmap.height
-        val px = IntArray(w * h)
-        bitmap.getPixels(px, 0, w, 0, 0, w, h)
-        val plane = w * h
-        val out = ByteArray(3 * plane)
-        for (i in 0 until plane) {
-            val c = px[i]
-            out[i] = ((c shr 16) and 0xFF).toByte()
-            out[plane + i] = ((c shr 8) and 0xFF).toByte()
-            out[2 * plane + i] = (c and 0xFF).toByte()
+    /** Converts an ARGB bitmap to packed RGB (interleaved RGB24 U8, row stride width * 3),
+     *  the byte layout sd.cpp uses for its U8 [3, W, H] image tensors. */
+    fun bitmapToRgb(bitmap: Bitmap): ByteArray {
+        val px = IntArray(bitmap.width * bitmap.height)
+        bitmap.getPixels(px, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
+        val out = ByteArray(3 * px.size)
+        var o = 0
+        for (c in px) {
+            out[o++] = ((c shr 16) and 0xFF).toByte()
+            out[o++] = ((c shr 8) and 0xFF).toByte()
+            out[o++] = (c and 0xFF).toByte()
         }
         return out
     }
 
-    /** Converts planar RGB (CHW U8) back into an ARGB bitmap. */
-    fun chwToBitmap(data: ByteArray, w: Int, h: Int): Bitmap {
+    /** Converts packed RGB (interleaved RGB24 U8) back into an ARGB bitmap. */
+    fun rgbToBitmap(data: ByteArray, w: Int, h: Int): Bitmap {
+        if (w <= 0 || h <= 0) throw IllegalArgumentException("Invalid image dimensions")
         val plane = w * h
+        if (data.size < 3 * plane) throw IllegalArgumentException("Invalid packed RGB image buffer")
         val px = IntArray(plane)
+        var o = 0
         for (i in 0 until plane) {
-            val r = data[i].toInt() and 0xFF
-            val g = data[plane + i].toInt() and 0xFF
-            val b = data[2 * plane + i].toInt() and 0xFF
+            val r = data[o++].toInt() and 0xFF
+            val g = data[o++].toInt() and 0xFF
+            val b = data[o++].toInt() and 0xFF
             px[i] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
         }
         val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
