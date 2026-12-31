@@ -11,16 +11,16 @@ val vulkanHeaders = rootProject.file("third_party/vulkan/headers/include")
 
 // Sequential semantic versioning: 1.0.0 -> 1.1.0 -> 1.1.1 -> 1.1.2 ... The APK filename and
 // the internal versionName/versionCode are kept in sync from these values.
-val appVersion = "1.1.3"
-val appVersionCode = 5
+val appVersion = "2.0.0"
+val appVersionCode = 6
 
 android {
-    namespace = "com.saife48.tensordiff"
+    namespace = "com.tensorflow"
     compileSdk = 35
     ndkVersion = "27.2.12479018"
 
     defaultConfig {
-        applicationId = "com.saife48.tensordiff"
+        applicationId = "com.tensorflow"
         minSdk = 28
         targetSdk = 35
         versionCode = appVersionCode

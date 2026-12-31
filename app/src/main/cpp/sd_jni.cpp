@@ -1,4 +1,4 @@
-// JNI bridge between Kotlin (com.saife48.tensordiff) and stable-diffusion.cpp.
+// JNI bridge between Kotlin (com.tensorflow) and stable-diffusion.cpp.
 //
 // The backend ("Vulkan0" / "OpenCL0" / "cpu") is chosen at context creation
 // time, so the Java layer can rebuild the context whenever the user switches
@@ -151,7 +151,7 @@ extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void* /*reserved*/) {
     g_vm = vm;
     JNIEnv* env = nullptr;
     if (vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) == JNI_OK && env) {
-        jclass cls = env->FindClass("com/saife48/tensordiff/engine/LogStore");
+        jclass cls = env->FindClass("com/tensorflow/engine/LogStore");
         if (cls) {
             g_logStoreClass = reinterpret_cast<jclass>(env->NewGlobalRef(cls));
             g_logStoreNativeLog = env->GetStaticMethodID(cls, "nativeLog", "(ILjava/lang/String;)V");
@@ -169,7 +169,7 @@ extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void* /*reserved*/) {
 static std::string jstring_to_std(JNIEnv* env, jstring s);
 
 extern "C" JNIEXPORT void JNICALL
-Java_com_saife48_tensordiff_engine_NativeSD_nativeSetCrashFilePath(
+Java_com_tensorflow_engine_NativeSD_nativeSetCrashFilePath(
         JNIEnv* env, jobject /*thiz*/, jstring jPath) {
     const std::string path = jstring_to_std(env, jPath);
     memset(g_crashFilePath, 0, sizeof(g_crashFilePath));
@@ -282,7 +282,7 @@ static jobject result_to_java(JNIEnv* env, sd_result_t* result) {
     if (!arr) return nullptr;
     env->SetByteArrayRegion(arr, 0, (jsize) bytes,
                             reinterpret_cast<const jbyte*>(sd_tensor_data(img)));
-    jclass cls = env->FindClass("com/saife48/tensordiff/engine/GenResult");
+    jclass cls = env->FindClass("com/tensorflow/engine/GenResult");
     if (!cls) return nullptr;
     jmethodID ctor = env->GetMethodID(cls, "<init>", "(II[B)V");
     if (!ctor) return nullptr;
@@ -314,7 +314,7 @@ static sd_progress_options_t default_progress_options() {
 // Introspection
 // ---------------------------------------------------------------------------
 extern "C" JNIEXPORT jstring JNICALL
-Java_com_saife48_tensordiff_engine_NativeSD_nativeListDevices(JNIEnv* env, jobject /*thiz*/) {
+Java_com_tensorflow_engine_NativeSD_nativeListDevices(JNIEnv* env, jobject /*thiz*/) {
     const size_t need = sd_list_devices(nullptr, 0);
     std::vector<char> buf(need + 1, '\0');
     if (need > 0) sd_list_devices(buf.data(), need + 1);
@@ -322,13 +322,13 @@ Java_com_saife48_tensordiff_engine_NativeSD_nativeListDevices(JNIEnv* env, jobje
 }
 
 extern "C" JNIEXPORT jstring JNICALL
-Java_com_saife48_tensordiff_engine_NativeSD_nativeSystemInfo(JNIEnv* env, jobject /*thiz*/) {
+Java_com_tensorflow_engine_NativeSD_nativeSystemInfo(JNIEnv* env, jobject /*thiz*/) {
     const char* info = sd_get_system_info();
     return env->NewStringUTF(info ? info : "");
 }
 
 extern "C" JNIEXPORT jstring JNICALL
-Java_com_saife48_tensordiff_engine_NativeSD_nativeVersion(JNIEnv* env, jobject /*thiz*/) {
+Java_com_tensorflow_engine_NativeSD_nativeVersion(JNIEnv* env, jobject /*thiz*/) {
     const char* v = sd_version();
     const char* c = sd_commit();
     std::string s = std::string(v ? v : "?") + " (" + std::string(c ? c : "?") + ")";
@@ -339,7 +339,7 @@ Java_com_saife48_tensordiff_engine_NativeSD_nativeVersion(JNIEnv* env, jobject /
 // Context lifecycle
 // ---------------------------------------------------------------------------
 extern "C" JNIEXPORT jlong JNICALL
-Java_com_saife48_tensordiff_engine_NativeSD_nativeCreateContext(
+Java_com_tensorflow_engine_NativeSD_nativeCreateContext(
         JNIEnv* env, jobject /*thiz*/,
         jstring jModelPath, jstring jVaePath, jstring jBackend,
         jstring jDiffusionModelPath, jstring jClipLPath, jstring jClipGPath, jstring jT5xxlPath,
@@ -411,7 +411,7 @@ Java_com_saife48_tensordiff_engine_NativeSD_nativeCreateContext(
 }
 
 extern "C" JNIEXPORT void JNICALL
-Java_com_saife48_tensordiff_engine_NativeSD_nativeDestroyContext(
+Java_com_tensorflow_engine_NativeSD_nativeDestroyContext(
         JNIEnv* env, jobject /*thiz*/, jlong jHandle) {
     auto* handle = reinterpret_cast<SDContext*>(jHandle);
     if (!handle) return;
@@ -421,7 +421,7 @@ Java_com_saife48_tensordiff_engine_NativeSD_nativeDestroyContext(
 }
 
 extern "C" JNIEXPORT void JNICALL
-Java_com_saife48_tensordiff_engine_NativeSD_nativeCancel(
+Java_com_tensorflow_engine_NativeSD_nativeCancel(
         JNIEnv* /*env*/, jobject /*thiz*/, jlong jHandle) {
     auto* handle = reinterpret_cast<SDContext*>(jHandle);
     if (handle && handle->ctx) sd_cancel_generation(handle->ctx, SD_CANCEL_ALL);
@@ -431,7 +431,7 @@ Java_com_saife48_tensordiff_engine_NativeSD_nativeCancel(
 // Image generation
 // ---------------------------------------------------------------------------
 extern "C" JNIEXPORT jobject JNICALL
-Java_com_saife48_tensordiff_engine_NativeSD_nativeGenerate(
+Java_com_tensorflow_engine_NativeSD_nativeGenerate(
         JNIEnv* env, jobject /*thiz*/, jlong jHandle,
         jstring jPrompt, jstring jNegative,
         jint jWidth, jint jHeight, jint jSteps, jfloat jCfg, jlong jSeed,
@@ -555,7 +555,7 @@ Java_com_saife48_tensordiff_engine_NativeSD_nativeGenerate(
 // Real-ESRGAN upscaling
 // ---------------------------------------------------------------------------
 extern "C" JNIEXPORT jobject JNICALL
-Java_com_saife48_tensordiff_engine_NativeSD_nativeUpscale(
+Java_com_tensorflow_engine_NativeSD_nativeUpscale(
         JNIEnv* env, jobject /*thiz*/,
         jstring jModelPath, jstring jBackend, jint jThreads, jint jTileSize,
         jbyteArray jImage, jint jWidth, jint jHeight, jobject jListener) {
