@@ -282,6 +282,7 @@ Java_com_saife48_tensordiff_engine_NativeSD_nativeGenerate(
         jint jWidth, jint jHeight, jint jSteps, jfloat jCfg, jlong jSeed,
         jstring jSampler, jstring jScheduler, jfloat jStrength,
         jbyteArray jInitImage, jint jInitW, jint jInitH,
+        jbyteArray jMaskImage,
         jobjectArray jLoraPaths, jfloatArray jLoraMults) {
     auto* handle = reinterpret_cast<SDContext*>(jHandle);
     if (!handle || !handle->ctx) {
@@ -296,6 +297,7 @@ Java_com_saife48_tensordiff_engine_NativeSD_nativeGenerate(
     }
 
     sd_tensor_t* init_tensor = nullptr;
+    sd_tensor_t* mask_tensor = nullptr;
     sd_result_t* result = nullptr;
     bool ok = true;
 
@@ -322,6 +324,23 @@ Java_com_saife48_tensordiff_engine_NativeSD_nativeGenerate(
         } else {
             ok = sd_opt_set_tensor(opt, "init_image", init_tensor) == SD_STATUS_OK;
             if (ok) ok = sd_opt_set_float(opt, "strength", jStrength) == SD_STATUS_OK;
+        }
+    }
+
+    // Inpainting: a mask is only meaningful together with an initial image.
+    // White (255) in the mask marks the region the model repaints; black is kept.
+    if (ok && jMaskImage) {
+        if (!init_tensor) {
+            ok = false;
+            throw_runtime(env, "Inpainting mask requires an initial image");
+        } else {
+            mask_tensor = chw_tensor_from_java(env, jMaskImage, jInitW, jInitH);
+            if (!mask_tensor) {
+                ok = false;
+                throw_runtime(env, "Invalid inpainting mask");
+            } else {
+                ok = sd_opt_set_tensor(opt, "mask_image", mask_tensor) == SD_STATUS_OK;
+            }
         }
     }
 
@@ -372,6 +391,7 @@ Java_com_saife48_tensordiff_engine_NativeSD_nativeGenerate(
 
     if (result) sd_result_free(result);
     if (init_tensor) sd_tensor_free(init_tensor);
+    if (mask_tensor) sd_tensor_free(mask_tensor);
     sd_opt_free(opt);
     return out;
 }

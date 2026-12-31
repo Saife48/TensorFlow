@@ -15,23 +15,25 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -42,7 +44,6 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -63,12 +64,12 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.saife48.tensordiff.LoraSelection
 import com.saife48.tensordiff.MainViewModel
 import com.saife48.tensordiff.engine.Backend
 import com.saife48.tensordiff.engine.ImageUtils
+import com.saife48.tensordiff.engine.LoraSelection
+import com.saife48.tensordiff.engine.Prefs
 import java.io.File
-import kotlin.math.roundToInt
 
 private val SAMPLERS = listOf("euler_a", "euler", "dpm++2m", "dpm++2m_sde", "heun", "lcm", "dpm2")
 private val SCHEDULERS = listOf("discrete", "karras", "exponential", "sgm_uniform", "simple", "kl_optimal")
@@ -81,23 +82,42 @@ private fun hasStorageAccess(context: Context): Boolean =
             PackageManager.PERMISSION_GRANTED
     }
 
+private fun hasNotificationAccess(context: Context): Boolean =
+    Build.VERSION.SDK_INT < 33 ||
+        ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
+            PackageManager.PERMISSION_GRANTED
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TensorDiffApp(vm: MainViewModel = viewModel()) {
     val state = vm.state
     val context = LocalContext.current
 
-    val downloadsDir = remember { Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS) }
+    val downloadsDir = remember {
+        Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+    }
     var modelFiles by remember { mutableStateOf<List<File>>(emptyList()) }
     var storageGranted by remember { mutableStateOf(false) }
+    var notificationsGranted by remember { mutableStateOf(false) }
     val refreshKey = remember { mutableIntStateOf(0) }
 
     fun refresh() {
         modelFiles = ImageUtils.listModelFiles(downloadsDir)
         storageGranted = hasStorageAccess(context)
+        notificationsGranted = hasNotificationAccess(context)
     }
 
     LaunchedEffect(refreshKey.intValue) { refresh() }
+
+    val notifLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { notificationsGranted = it }
+
+    LaunchedEffect(storageGranted) {
+        if (Build.VERSION.SDK_INT >= 33 && !notificationsGranted) {
+            notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
 
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
@@ -122,11 +142,12 @@ fun TensorDiffApp(vm: MainViewModel = viewModel()) {
     fun requestStorageAccess() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             try {
-                val intent = Intent(
-                    Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
-                    Uri.parse("package:${context.packageName}")
+                context.startActivity(
+                    Intent(
+                        Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                        Uri.parse("package:${context.packageName}")
+                    )
                 )
-                context.startActivity(intent)
             } catch (t: Throwable) {
                 context.startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
             }
@@ -135,13 +156,15 @@ fun TensorDiffApp(vm: MainViewModel = viewModel()) {
         }
     }
 
+    val appVersion = remember { appVersionName(context) }
+
     Scaffold(
         topBar = {
             TopAppBar(title = {
                 Column {
                     Text("TensorFlow", fontWeight = FontWeight.Bold)
                     Text(
-                        "local diffusion · arm64-v8a",
+                        "local diffusion · arm64-v8a · v$appVersion",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -156,8 +179,13 @@ fun TensorDiffApp(vm: MainViewModel = viewModel()) {
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 12.dp, vertical = 8.dp)
         ) {
-            // ---------------- Backend ----------------
-            SectionCard("Compute backend") {
+            // -------------------------------------------------- Backend
+            SectionCard(
+                "Compute backend",
+                "Choose where the diffusion math runs. Vulkan is the recommended default for " +
+                    "the Mali-G710 GPU. If the GPU driver misbehaves (artifacts, crashes), " +
+                    "switch to OpenCL or fall back to the CPU. The model reloads on switch."
+            ) {
                 Row(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -173,16 +201,11 @@ fun TensorDiffApp(vm: MainViewModel = viewModel()) {
                     }
                 }
                 Text(
-                    "Active device: ${if (state.backend == Backend.CPU) "cpu" else state.backend.resolve(state.devicesText)}",
+                    "Active device: " +
+                        (if (state.backend == Backend.CPU) "cpu"
+                        else state.backend.resolve(state.devicesText)),
                     style = MaterialTheme.typography.bodySmall
                 )
-                if (state.devicesText.isNotBlank()) {
-                    Text(
-                        state.devicesText.replace('\t', ' ').trim(),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
                 if (state.engineVersion.isNotBlank()) {
                     Text(
                         "sd.cpp ${state.engineVersion}",
@@ -193,8 +216,12 @@ fun TensorDiffApp(vm: MainViewModel = viewModel()) {
                 TextButton(onClick = { vm.refreshDevices() }) { Text("Refresh devices") }
             }
 
-            // ---------------- Model ----------------
-            SectionCard("Model") {
+            // -------------------------------------------------- Model
+            SectionCard(
+                "Model",
+                "Local diffusion model (.gguf or .safetensors) from /sdcard/Download. " +
+                    "Weights stay on your device; nothing is uploaded."
+            ) {
                 if (!storageGranted) {
                     Button(onClick = { requestStorageAccess() }) {
                         Text("Grant storage access (read /sdcard/Download)")
@@ -223,7 +250,7 @@ fun TensorDiffApp(vm: MainViewModel = viewModel()) {
                 FileList(
                     files = modelFiles,
                     selected = state.modelPath,
-                    onSelect = { p -> vm.update { it.copy(modelPath = p) } }
+                    onSelect = { p -> vm.selectModel(p) }
                 )
                 OutlinedTextField(
                     value = state.vaePath,
@@ -232,23 +259,279 @@ fun TensorDiffApp(vm: MainViewModel = viewModel()) {
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
+                Spacer(Modifier.height(4.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        if (state.hasModelProfile) "Profile saved for this model" else "No profile for this model",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedButton(onClick = { vm.saveModelProfile() }, enabled = !state.busy) {
+                        Text("Save profile")
+                    }
+                    if (state.hasModelProfile) {
+                        OutlinedButton(onClick = { vm.removeModelProfile() }) { Text("Remove") }
+                    }
+                }
             }
 
-            // ---------------- LoRA ----------------
-            SectionCard("LoRA") {
-                val candidates = modelFiles.filter {
-                    val n = it.name.lowercase()
-                    n.contains("lora") || n.contains("lcm") || n.contains("hyper") || n.contains("style")
+            // -------------------------------------------------- Presets
+            SectionCard(
+                "Presets",
+                "Save the current settings as a named preset and reapply it later. " +
+                    "The Default preset restores the built-in defaults and cannot be deleted."
+            ) {
+                var presetName by remember { mutableStateOf("") }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(
+                        value = presetName,
+                        onValueChange = { presetName = it },
+                        label = { Text("New preset name") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    OutlinedButton(
+                        onClick = {
+                            if (presetName.isNotBlank()) {
+                                vm.savePresetAs(presetName.trim())
+                                presetName = ""
+                            }
+                        },
+                        enabled = presetName.isNotBlank() && !state.busy
+                    ) { Text("Save") }
                 }
-                if (candidates.isEmpty()) {
+                Spacer(Modifier.height(6.dp))
+                state.presets.forEach { preset ->
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp)
+                    ) {
+                        Text(
+                            preset.name + if (preset.builtin) " (built-in)" else "",
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedButton(onClick = { vm.applyPreset(preset) }) { Text("Apply") }
+                        if (!preset.builtin) {
+                            TextButton(onClick = { vm.deletePreset(preset) }) { Text("Delete") }
+                        }
+                    }
+                }
+            }
+
+            // -------------------------------------------------- Prompt
+            SectionCard("Prompt") {
+                OutlinedTextField(
+                    value = state.prompt,
+                    onValueChange = { v -> vm.update { it.copy(prompt = v) } },
+                    label = { Text("Prompt") },
+                    minLines = 2,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(6.dp))
+                OutlinedTextField(
+                    value = state.negative,
+                    onValueChange = { v -> vm.update { it.copy(negative = v) } },
+                    label = { Text("Negative prompt") },
+                    minLines = 2,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        "No LoRA files detected in Download (name must contain 'lora'). You can still use files already in the list below.",
+                        "Negative prompt",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (state.showInfoIcons) InfoIcon(
+                        "Describe what you do NOT want in the image. Encoded separately and " +
+                            "steered away from during sampling."
+                    )
+                }
+            }
+
+            // -------------------------------------------------- Parameters
+            SectionCard(
+                "Generation parameters",
+                "Resolution, sampling steps, CFG guidance and seed control the generation. " +
+                    "Tap the '?' icons for details on each parameter."
+            ) {
+                InfoSliderRow(
+                    "Width", "Output image width. Multiples of 64 work best with Stable Diffusion 1.x/2.x. Bigger costs more RAM and time.",
+                    state.width, 256, 1024, 64, "px", state.showInfoIcons
+                ) { v -> vm.update { it.copy(width = v) } }
+                InfoSliderRow(
+                    "Height", "Output image height. Multiples of 64 work best. 512x512 is the sweet spot for SD1.x on a phone.",
+                    state.height, 256, 1024, 64, "px", state.showInfoIcons
+                ) { v -> vm.update { it.copy(height = v) } }
+                InfoSliderRow(
+                    "Steps", "How many denoising steps. 15-25 is typical; more steps refine details but take proportionally longer.",
+                    state.steps, 1, 50, 1, "", state.showInfoIcons
+                ) { v -> vm.update { it.copy(steps = v) } }
+                InfoFloatSliderRow(
+                    "CFG scale", "How strictly the image follows the prompt. Low values: creative; high values: literal, can look over-saturated. 5-8 is typical.",
+                    state.cfg, 1f, 15f, "%.1f", state.showInfoIcons
+                ) { v -> vm.update { it.copy(cfg = v) } }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(
+                        value = if (state.seed < 0) "random" else state.seed.toString(),
+                        onValueChange = { v ->
+                            val n = v.toLongOrNull()
+                            if (n != null) vm.update { it.copy(seed = n) }
+                        },
+                        label = { Text("Seed") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (state.showInfoIcons) InfoIcon(
+                        "Fixed seeds reproduce the same image from the same prompt and settings. " +
+                            "Negative = a new random seed every generation."
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    OutlinedButton(onClick = { vm.update { it.copy(seed = -1L) } }) { Text("Random") }
+                }
+                Spacer(Modifier.height(6.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Sampler", style = MaterialTheme.typography.labelMedium)
+                    if (state.showInfoIcons) InfoIcon(
+                        "The numerical solver. euler_a is fast and creative; dpm++2m gives very " +
+                            "clean results at 20+ steps; lcm is made for few-step generation."
+                    )
+                }
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    SAMPLERS.forEach { s ->
+                        FilterChip(
+                            selected = state.sampler == s,
+                            onClick = { vm.update { it.copy(sampler = s) } },
+                            label = { Text(s) }
+                        )
+                    }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Scheduler", style = MaterialTheme.typography.labelMedium)
+                    if (state.showInfoIcons) InfoIcon(
+                        "How noise levels are spread across steps. karras and exponential " +
+                            "usually give sharper results than discrete."
+                    )
+                }
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    SCHEDULERS.forEach { s ->
+                        FilterChip(
+                            selected = state.scheduler == s,
+                            onClick = { vm.update { it.copy(scheduler = s) } },
+                            label = { Text(s) }
+                        )
+                    }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Flash attention", modifier = Modifier.weight(1f))
+                    if (state.showInfoIcons) InfoIcon(
+                        "A faster, memory-friendlier attention kernel. Try it — if a model " +
+                            "produces artifacts with it on, turn it off."
+                    )
+                    Switch(
+                        checked = state.flashAttn,
+                        onCheckedChange = { v ->
+                            vm.update { it.copy(flashAttn = v) }
+                        }
+                    )
+                }
+            }
+
+            // -------------------------------------------------- Img2Img + Inpainting
+            SectionCard(
+                "Image-to-image & inpainting",
+                "Start from a photo instead of pure noise: pick an image, set the denoise " +
+                    "strength, and optionally paint a mask so only the painted region is " +
+                    "regenerated (inpainting)."
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedButton(onClick = { pickImage.launch("image/*") }, enabled = !state.busy) {
+                        Text("Pick initial image")
+                    }
+                    if (state.initImage != null) {
+                        Spacer(Modifier.width(8.dp))
+                        Image(
+                            bitmap = state.initImage.asImageBitmap(),
+                            contentDescription = "Initial image",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .padding(2.dp)
+                                .height(56.dp)
+                                .aspectRatio(state.initW.toFloat() / state.initH.toFloat())
+                                .clickable { vm.clearInitImage() }
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                "${state.initW}×${state.initH} · tap to remove",
+                                style = MaterialTheme.typography.labelSmall
+                            )
+                            TextButton(onClick = { vm.useInitImageSize() }) {
+                                Text("Use image size for output")
+                            }
+                        }
+                    }
+                }
+                if (state.initImage != null) {
+                    InfoFloatSliderRow(
+                        "Denoise strength", "0.1 keeps most of the original image; 1.0 ignores it almost entirely. Around 0.5 balances fidelity and change.",
+                        state.strength, 0.05f, 1f, "%.2f", state.showInfoIcons
+                    ) { v -> vm.update { it.copy(strength = v) } }
+                    Spacer(Modifier.height(6.dp))
+                    MaskEditor(
+                        image = state.initImage,
+                        imageWidth = state.initW,
+                        imageHeight = state.initH,
+                        strokes = state.maskStrokes,
+                        brushRadius = state.maskBrushSize,
+                        inverted = state.maskInverted,
+                        showInfo = state.showInfoIcons,
+                        onStroke = { vm.addMaskStroke(it) },
+                        onUndo = { vm.undoMaskStroke() },
+                        onClear = { vm.clearMaskStrokes() },
+                        onInvertedChange = { vm.setMaskInverted(it) },
+                        onBrushSizeChange = { vm.setMaskBrushSize(it) }
+                    )
+                } else {
+                    Text(
+                        "No initial image selected — text-to-image mode will be used.",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
+            }
+
+            // -------------------------------------------------- LoRA
+            SectionCard(
+                "LoRA",
+                "Small adapter models that shift the style or subject of the base model. " +
+                    "Combine several and weight each from 0 to 2."
+            ) {
+                val candidates = modelFiles.filter {
+                    val n = it.name.lowercase()
+                    n.contains("lora") || n.contains("lcm") || n.contains("hyper") || n.contains("style")
+                }
                 val allCandidates = if (candidates.isEmpty()) modelFiles else candidates
-                if (allCandidates.isNotEmpty()) {
+                if (allCandidates.isEmpty()) {
+                    Text(
+                        "No candidate LoRA files in Download (name should contain 'lora').",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
                     Row(
                         modifier = Modifier.horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -274,7 +557,15 @@ fun TensorDiffApp(vm: MainViewModel = viewModel()) {
                 state.loras.forEach { lora ->
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
-                            Text(lora.path.substringAfterLast('/'), style = MaterialTheme.typography.bodySmall)
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    lora.path.substringAfterLast('/'),
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                                if (state.showInfoIcons) InfoIcon(
+                                    "How strongly this LoRA is applied. 1.0 = full effect."
+                                )
+                            }
                             Slider(
                                 value = lora.weight,
                                 onValueChange = { w ->
@@ -302,122 +593,11 @@ fun TensorDiffApp(vm: MainViewModel = viewModel()) {
                 }
             }
 
-            // ---------------- Prompt ----------------
-            SectionCard("Prompt") {
-                OutlinedTextField(
-                    value = state.prompt,
-                    onValueChange = { v -> vm.update { it.copy(prompt = v) } },
-                    label = { Text("Prompt") },
-                    minLines = 2,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Spacer(Modifier.height(6.dp))
-                OutlinedTextField(
-                    value = state.negative,
-                    onValueChange = { v -> vm.update { it.copy(negative = v) } },
-                    label = { Text("Negative prompt") },
-                    minLines = 2,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-
-            // ---------------- Parameters ----------------
-            SectionCard("Generation parameters") {
-                IntSliderRow("Width", state.width, 256, 1024, 64, "px") { v ->
-                    vm.update { it.copy(width = v) }
-                }
-                IntSliderRow("Height", state.height, 256, 1024, 64, "px") { v ->
-                    vm.update { it.copy(height = v) }
-                }
-                IntSliderRow("Steps", state.steps, 1, 50, 1, "") { v ->
-                    vm.update { it.copy(steps = v) }
-                }
-                FloatSliderRow("CFG scale", state.cfg, 1f, 15f, "%.1f") { v ->
-                    vm.update { it.copy(cfg = v) }
-                }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedTextField(
-                        value = if (state.seed < 0) "random" else state.seed.toString(),
-                        onValueChange = { v ->
-                            val n = v.toLongOrNull()
-                            if (n != null) vm.update { it.copy(seed = n) }
-                        },
-                        label = { Text("Seed") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    OutlinedButton(onClick = { vm.update { it.copy(seed = -1L) } }) { Text("Random") }
-                }
-                Spacer(Modifier.height(6.dp))
-                Text("Sampler", style = MaterialTheme.typography.labelMedium)
-                Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    SAMPLERS.forEach { s ->
-                        FilterChip(
-                            selected = state.sampler == s,
-                            onClick = { vm.update { it.copy(sampler = s) } },
-                            label = { Text(s) }
-                        )
-                    }
-                }
-                Text("Scheduler", style = MaterialTheme.typography.labelMedium)
-                Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    SCHEDULERS.forEach { s ->
-                        FilterChip(
-                            selected = state.scheduler == s,
-                            onClick = { vm.update { it.copy(scheduler = s) } },
-                            label = { Text(s) }
-                        )
-                    }
-                }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Flash attention", modifier = Modifier.weight(1f))
-                    Switch(
-                        checked = state.flashAttn,
-                        onCheckedChange = { v -> vm.update { it.copy(flashAttn = v) }; vm.closeContext() }
-                    )
-                }
-            }
-
-            // ---------------- Image to image ----------------
-            SectionCard("Image-to-image") {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedButton(onClick = { pickImage.launch("image/*") }) { Text("Pick initial image") }
-                    if (state.initImage != null) {
-                        Spacer(Modifier.width(8.dp))
-                        Image(
-                            bitmap = state.initImage.asImageBitmap(),
-                            contentDescription = "Initial image",
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .size(64.dp)
-                                .clickable { vm.clearInitImage() }
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text("${state.initW}×${state.initH} · tap to clear", style = MaterialTheme.typography.labelSmall)
-                    }
-                }
-                if (state.initImage != null) {
-                    FloatSliderRow("Denoise strength", state.strength, 0.05f, 1f, "%.2f") { v ->
-                        vm.update { it.copy(strength = v) }
-                    }
-                } else {
-                    Text(
-                        "No initial image selected — text-to-image mode will be used.",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-
-            // ---------------- Generate ----------------
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            // -------------------------------------------------- Generate
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 Button(
                     onClick = { vm.generate() },
                     enabled = !state.busy && state.modelPath.isNotBlank(),
@@ -427,6 +607,17 @@ fun TensorDiffApp(vm: MainViewModel = viewModel()) {
                 }
                 if (state.busy) {
                     OutlinedButton(onClick = { vm.cancel() }) { Text("Cancel") }
+                }
+                IconButton(onClick = {
+                    vm.setFeature(Prefs.SHOW_PREVIEW, !state.showPreview)
+                }) {
+                    Icon(
+                        imageVector = if (state.showPreview) Icons.Filled.Visibility
+                        else Icons.Filled.VisibilityOff,
+                        contentDescription = if (state.showPreview) "Hide preview" else "Show preview",
+                        tint = if (state.showPreview) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             }
             if (state.busy) {
@@ -439,6 +630,19 @@ fun TensorDiffApp(vm: MainViewModel = viewModel()) {
                 } else {
                     LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                 }
+                if (!state.backgroundGeneration) {
+                    Text(
+                        "Background generation is off — keep the app in the foreground or the run may be stopped.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+            } else if (state.backgroundGeneration && !notificationsGranted) {
+                TextButton(onClick = {
+                    notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                }) {
+                    Text("Allow notifications for background progress")
+                }
             }
             if (state.status.isNotBlank()) {
                 Text(state.status, style = MaterialTheme.typography.labelSmall)
@@ -447,57 +651,83 @@ fun TensorDiffApp(vm: MainViewModel = viewModel()) {
                 Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
             }
 
-            // ---------------- Result ----------------
-            state.resultImage?.let { bmp ->
-                SectionCard("Result (${state.resultW}×${state.resultH})") {
-                    Image(
-                        bitmap = bmp.asImageBitmap(),
-                        contentDescription = "Generated image",
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .aspectRatio(bmp.width.toFloat() / bmp.height.toFloat())
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(onClick = { vm.saveResult() }, enabled = !state.busy) { Text("Save PNG") }
+            // -------------------------------------------------- Result
+            if (!state.showPreview) {
+                Text(
+                    "Preview hidden — generation continues and results are saved to history.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            if (state.showPreview) {
+                state.resultImage?.let { bmp ->
+                    SectionCard("Result (${state.resultW}×${state.resultH})") {
+                        Image(
+                            bitmap = bmp.asImageBitmap(),
+                            contentDescription = "Generated image",
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .aspectRatio(bmp.width.toFloat() / bmp.height.toFloat())
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(
+                                onClick = { vm.saveResult() },
+                                enabled = !state.busy
+                            ) { Text("Save PNG") }
+                        }
+                        if (state.savedUri != null) {
+                            Text("Saved: ${state.savedUri}", style = MaterialTheme.typography.labelSmall)
+                        }
+                        HorizontalDivider(Modifier.padding(vertical = 8.dp))
+                        UpscalerSection(vm, modelFiles)
                     }
-                    if (state.savedUri != null) {
-                        Text("Saved: ${state.savedUri}", style = MaterialTheme.typography.labelSmall)
-                    }
-                    HorizontalDivider(Modifier.padding(vertical = 8.dp))
-                    Text("Real-ESRGAN upscale", fontWeight = FontWeight.SemiBold)
-                    OutlinedTextField(
-                        value = state.upscalerModel,
-                        onValueChange = { v -> vm.update { it.copy(upscalerModel = v) } },
-                        label = { Text("Upscaler model (.gguf / .safetensors)") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    val upscalerCandidates = modelFiles.filter {
-                        val n = it.name.lowercase()
-                        n.contains("esrgan") || n.contains("upscal")
-                    }.ifEmpty { modelFiles }
-                    FileList(
-                        files = upscalerCandidates,
-                        selected = state.upscalerModel,
-                        onSelect = { p -> vm.update { it.copy(upscalerModel = p) } },
-                        maxHeight = 120.dp
-                    )
-                    IntSliderRow("Tile size", state.upscaleTile, 64, 512, 64, "px") { v ->
-                        vm.update { it.copy(upscaleTile = v) }
-                    }
-                    Button(
-                        onClick = { vm.upscale() },
-                        enabled = !state.busy,
-                        modifier = Modifier.fillMaxWidth()
-                    ) { Text("Upscale") }
                 }
+            } else {
+                // Preview hidden: keep upscaling reachable without the preview.
+                if (state.resultImage != null) {
+                    SectionCard("Upscale (preview hidden)") {
+                        UpscalerSection(vm, modelFiles)
+                    }
+                }
+            }
+
+            // -------------------------------------------------- History
+            SectionCard(
+                "Generation history",
+                "Every generated image with its full metadata (prompt, seed, sampler, ...), " +
+                    "stored in app-private storage. Tap a thumbnail for details, to reuse its " +
+                    "settings or to delete it. Survives app updates."
+            ) {
+                HistoryPanel(
+                    entries = state.history,
+                    loadBitmap = { entry -> loadHistoryBitmap(context, entry) },
+                    onReuse = { vm.reuseHistoryParams(it) },
+                    onDelete = { vm.deleteHistoryEntry(it) },
+                    onClearAll = { vm.clearHistory() }
+                )
+            }
+
+            // -------------------------------------------------- Settings
+            SectionCard(
+                "Settings",
+                "All optional features can be switched on or off here. Choices persist."
+            ) {
+                SettingsPanel(
+                    showPreview = state.showPreview,
+                    autoHistory = state.autoHistory,
+                    backgroundGeneration = state.backgroundGeneration,
+                    systemMonitor = state.systemMonitor,
+                    autoModelProfiles = state.autoModelProfiles,
+                    showInfoIcons = state.showInfoIcons,
+                    onToggle = { key, value -> vm.setFeature(key, value) }
+                )
             }
 
             Spacer(Modifier.height(24.dp))
             Text(
-                "Models, LoRAs and Real-ESRGAN weights are read from local storage. Everything runs on-device.",
+                "Models, LoRAs and Real-ESRGAN weights stay local. Everything runs on-device.",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -507,89 +737,42 @@ fun TensorDiffApp(vm: MainViewModel = viewModel()) {
 }
 
 @Composable
-private fun SectionCard(title: String, content: @Composable ColumnScope.() -> Unit) {
-    Card(modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
-        Column(Modifier.padding(12.dp)) {
-            Text(title, style = MaterialTheme.typography.titleMedium)
-            Spacer(Modifier.height(8.dp))
-            content()
-        }
-    }
-}
-
-@Composable
-private fun FileList(
-    files: List<File>,
-    selected: String,
-    onSelect: (String) -> Unit,
-    maxHeight: androidx.compose.ui.unit.Dp = 160.dp
-) {
-    if (files.isEmpty()) {
-        Text(
-            "No model files found. Grant storage access and tap refresh.",
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        return
-    }
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(max = maxHeight)
-            .verticalScroll(rememberScrollState())
-    ) {
-        files.forEach { f ->
-            val isSel = f.absolutePath == selected
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { onSelect(f.absolutePath) }
-                    .padding(vertical = 6.dp, horizontal = 4.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    if (isSel) "●" else "○",
-                    color = if (isSel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Spacer(Modifier.width(8.dp))
-                Column {
-                    Text(f.name, style = MaterialTheme.typography.bodySmall, fontWeight = if (isSel) FontWeight.Bold else FontWeight.Normal)
-                    Text(
-                        "%.2f GB".format(f.length() / 1_000_000_000.0),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun IntSliderRow(label: String, value: Int, min: Int, max: Int, step: Int, unit: String, onChange: (Int) -> Unit) {
+private fun UpscalerSection(vm: MainViewModel, modelFiles: List<File>) {
+    val state = vm.state
     Column {
-        Text("$label: $value$unit", style = MaterialTheme.typography.labelMedium)
-        val steps = ((max - min) / step - 1).coerceAtLeast(0)
-        Slider(
-            value = value.toFloat(),
-            onValueChange = { raw ->
-                val snapped = (min + ((raw - min) / step).roundToInt() * step).coerceIn(min, max)
-                if (snapped != value) onChange(snapped)
-            },
-            valueRange = min.toFloat()..max.toFloat(),
-            steps = steps
+        Text("Real-ESRGAN upscale", fontWeight = FontWeight.SemiBold)
+        OutlinedTextField(
+            value = state.upscalerModel,
+            onValueChange = { v -> vm.update { it.copy(upscalerModel = v) } },
+            label = { Text("Upscaler model (.gguf / .safetensors)") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth()
         )
+        val upscalerCandidates = modelFiles.filter {
+            val n = it.name.lowercase()
+            n.contains("esrgan") || n.contains("upscal")
+        }.ifEmpty { modelFiles }
+        FileList(
+            files = upscalerCandidates,
+            selected = state.upscalerModel,
+            onSelect = { p -> vm.update { it.copy(upscalerModel = p) } },
+            maxHeight = 120.dp
+        )
+        InfoSliderRow(
+            "Tile size", "Upscaling runs in tiles to save RAM. 128 is safe; larger tiles are faster but use more memory.",
+            state.upscaleTile, 64, 512, 64, "px", state.showInfoIcons
+        ) { v -> vm.update { it.copy(upscaleTile = v) } }
+        Button(
+            onClick = { vm.upscale() },
+            enabled = !state.busy && state.resultImage != null,
+            modifier = Modifier.fillMaxWidth()
+        ) { Text("Upscale") }
     }
 }
 
-@Composable
-private fun FloatSliderRow(label: String, value: Float, min: Float, max: Float, format: String, onChange: (Float) -> Unit) {
-    Column {
-        Text("$label: ${String.format(format, value)}", style = MaterialTheme.typography.labelMedium)
-        Slider(
-            value = value.coerceIn(min, max),
-            onValueChange = { onChange(it) },
-            valueRange = min..max
-        )
+private fun appVersionName(context: Context): String =
+    try {
+        context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "?"
+    } catch (_: Throwable) {
+        "?"
     }
-}

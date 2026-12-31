@@ -1,38 +1,51 @@
 package com.saife48.tensordiff
 
 import android.app.Application
-import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
 import android.net.Uri
-import android.os.Handler
-import android.os.Looper
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.geometry.Offset
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.saife48.tensordiff.engine.Backend
+import com.saife48.tensordiff.engine.EngineState
+import com.saife48.tensordiff.engine.GenEngine
+import com.saife48.tensordiff.engine.GenParams
+import com.saife48.tensordiff.engine.HistoryEntry
+import com.saife48.tensordiff.engine.HistoryStore
 import com.saife48.tensordiff.engine.ImageUtils
+import com.saife48.tensordiff.engine.LoraSelection
+import com.saife48.tensordiff.engine.MaskStroke
+import com.saife48.tensordiff.engine.ModelProfileStore
 import com.saife48.tensordiff.engine.NativeSD
-import com.saife48.tensordiff.engine.ProgressListener
+import com.saife48.tensordiff.engine.Preset
+import com.saife48.tensordiff.engine.PresetStore
+import com.saife48.tensordiff.engine.Prefs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.random.Random
 
-data class LoraSelection(val path: String, val weight: Float = 0.8f, val enabled: Boolean = true)
-
 data class AppState(
+    // Engine / device
     val backend: Backend = Backend.VULKAN,
     val devicesText: String = "",
     val systemInfo: String = "",
     val engineVersion: String = "",
 
+    // Model
     val modelPath: String = "",
     val vaePath: String = "",
+    val hasModelProfile: Boolean = false,
     val loras: List<LoraSelection> = emptyList(),
 
+    // Generation parameters
     val prompt: String = "a photo of a cat, highly detailed",
     val negative: String = "blurry, low quality, watermark",
     val width: Int = 512,
@@ -45,23 +58,42 @@ data class AppState(
     val strength: Float = 0.6f,
     val flashAttn: Boolean = false,
 
+    // Image-to-image
     val initImage: Bitmap? = null,
     val initChw: ByteArray? = null,
     val initW: Int = 0,
     val initH: Int = 0,
 
+    // Inpainting
+    val maskStrokes: List<MaskStroke> = emptyList(),
+    val maskBrushSize: Float = 0.04f,
+    val maskInverted: Boolean = false,
+
+    // Upscaling
     val upscalerModel: String = "",
     val upscaleTile: Int = 128,
 
+    // Runtime
     val busy: Boolean = false,
     val progress: Float? = null,
     val status: String = "",
     val error: String? = null,
-
     val resultImage: Bitmap? = null,
     val resultW: Int = 0,
     val resultH: Int = 0,
-    val savedUri: String? = null
+    val savedUri: String? = null,
+
+    // Optional feature toggles (persisted)
+    val showPreview: Boolean = true,
+    val autoHistory: Boolean = true,
+    val backgroundGeneration: Boolean = true,
+    val systemMonitor: Boolean = true,
+    val autoModelProfiles: Boolean = true,
+    val showInfoIcons: Boolean = true,
+
+    // Stores
+    val history: List<HistoryEntry> = emptyList(),
+    val presets: List<Preset> = emptyList()
 )
 
 class MainViewModel(app: Application) : AndroidViewModel(app) {
@@ -69,203 +101,382 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     var state by mutableStateOf(AppState())
         private set
 
-    private val mainHandler = Handler(Looper.getMainLooper())
-    private var ctxHandle: Long = 0L
-    private var ctxKey: String = ""
+    // Parameters of the run currently in flight (for accurate history metadata).
+    private var lastRunParams: GenParams? = null
+    private var lastRunWasUpscale = false
 
-    private val progressListener = object : ProgressListener {
-        override fun onProgress(stage: String, completed: Long, total: Long) {
-            val p = if (total > 0L) completed.toFloat() / total.toFloat() else -1f
-            mainHandler.post {
-                state = state.copy(
-                    progress = if (p >= 0f) p else state.progress,
-                    status = if (stage.isNotBlank()) "$stage $completed/$total" else state.status
-                )
+    init {
+        // Restore feature toggles synchronously (SharedPreferences is cheap).
+        state = state.copy(
+            showPreview = Prefs.getBoolean(app, Prefs.SHOW_PREVIEW, true),
+            autoHistory = Prefs.getBoolean(app, Prefs.AUTO_HISTORY, true),
+            backgroundGeneration = Prefs.getBoolean(app, Prefs.BACKGROUND_GENERATION, true),
+            systemMonitor = Prefs.getBoolean(app, Prefs.SYSTEM_MONITOR, true),
+            autoModelProfiles = Prefs.getBoolean(app, Prefs.AUTO_MODEL_PROFILES, true),
+            showInfoIcons = Prefs.getBoolean(app, Prefs.SHOW_INFO_ICONS, true)
+        )
+        refreshPresets()
+        refreshHistory()
+
+        viewModelScope.launch {
+            val devices = withContext(Dispatchers.IO) { NativeSD.listDevices() }
+            val info = withContext(Dispatchers.IO) { NativeSD.systemInfo() }
+            val version = withContext(Dispatchers.IO) { NativeSD.version() }
+            refreshHistory()
+            val preferred = when {
+                state.backend.isAvailable(devices) -> state.backend
+                Backend.VULKAN.isAvailable(devices) -> Backend.VULKAN
+                Backend.OPENCL.isAvailable(devices) -> Backend.OPENCL
+                else -> Backend.CPU
+            }
+            state = state.copy(
+                devicesText = devices,
+                systemInfo = info,
+                engineVersion = version,
+                backend = preferred
+            )
+        }
+
+        // Mirror engine progress into UI state while a run is active.
+        viewModelScope.launch {
+            GenEngine.progress.collect { p ->
+                if (state.busy) {
+                    state = state.copy(
+                        progress = p.fraction,
+                        status = if (p.stage.isNotBlank() && p.total > 0) {
+                            "${p.stage} ${p.completed}/${p.total}"
+                        } else if (p.stage.isNotBlank()) {
+                            p.stage
+                        } else state.status
+                    )
+                }
+            }
+        }
+
+        // React to engine completion: update UI, auto-save history.
+        viewModelScope.launch {
+            GenEngine.state.collect { s ->
+                when (s) {
+                    is EngineState.Running -> state = state.copy(
+                        busy = true, error = null, savedUri = null, progress = null
+                    )
+                    is EngineState.Done -> {
+                        handleDone(s)
+                        GenEngine.acknowledge()
+                    }
+                    is EngineState.Failed -> {
+                        state = state.copy(
+                            busy = false, progress = null, status = "",
+                            error = s.message
+                        )
+                        GenEngine.acknowledge()
+                    }
+                    is EngineState.Idle -> Unit
+                }
             }
         }
     }
 
-    init {
-        viewModelScope.launch(Dispatchers.IO) {
-            val devices = NativeSD.listDevices()
-            val info = NativeSD.systemInfo()
-            val version = NativeSD.version()
-            withContext(Dispatchers.Main) {
-                val preferred = when {
-                    state.backend.isAvailable(devices) -> state.backend
-                    Backend.VULKAN.isAvailable(devices) -> Backend.VULKAN
-                    Backend.OPENCL.isAvailable(devices) -> Backend.OPENCL
-                    else -> Backend.CPU
-                }
-                state = state.copy(
-                    devicesText = devices,
-                    systemInfo = info,
-                    engineVersion = version,
-                    backend = preferred
-                )
-            }
+    private val app: Application get() = getApplication()
+
+    private suspend fun handleDone(s: EngineState.Done) {
+        val res = s.result
+        if (res == null) {
+            state = state.copy(busy = false, progress = null, status = "Done")
+            return
         }
+        val wasUpscale = lastRunWasUpscale
+        val autoHistory = state.autoHistory
+        val runParams = lastRunParams
+        val (bmp, history) = withContext(Dispatchers.Default) {
+            val b = ImageUtils.chwToBitmap(res.pixels, res.width, res.height)
+            var hist: List<HistoryEntry> = emptyList()
+            if (autoHistory) {
+                val params = (runParams ?: currentParams(upscaled = wasUpscale))
+                    .copy(timeMs = System.currentTimeMillis())
+                HistoryStore.save(app, b, params)
+                hist = HistoryStore.list(app)
+            }
+            b to hist
+        }
+        state = state.copy(
+            busy = false,
+            progress = 1f,
+            status = if (wasUpscale) "Upscaled to ${res.width}x${res.height}" else "Done",
+            resultImage = bmp,
+            resultW = res.width,
+            resultH = res.height,
+            history = if (autoHistory) history else state.history
+        )
     }
 
     fun update(block: (AppState) -> AppState) {
         state = block(state)
     }
 
+    // -------------------------------------------------------------------------
+    // Devices / backend
+    // -------------------------------------------------------------------------
+
     fun refreshDevices() {
-        viewModelScope.launch(Dispatchers.IO) {
+        viewModelScope.launch {
             val devices = NativeSD.listDevices()
-            withContext(Dispatchers.Main) { state = state.copy(devicesText = devices) }
+            state = state.copy(devicesText = devices)
         }
     }
 
     fun selectBackend(backend: Backend) {
         if (state.busy || backend == state.backend) return
         state = state.copy(backend = backend, status = "Backend: ${backend.label}")
-        closeContext()
+        GenEngine.invalidateContext()
     }
 
-    fun setSeedFromRandom() {
-        state = state.copy(seed = Random.nextLong(1, Long.MAX_VALUE))
+    // -------------------------------------------------------------------------
+    // Feature toggles
+    // -------------------------------------------------------------------------
+
+    fun setFeature(key: String, value: Boolean) {
+        state = when (key) {
+            Prefs.SHOW_PREVIEW -> state.copy(showPreview = value)
+            Prefs.AUTO_HISTORY -> state.copy(autoHistory = value)
+            Prefs.BACKGROUND_GENERATION -> state.copy(backgroundGeneration = value)
+            Prefs.SYSTEM_MONITOR -> state.copy(systemMonitor = value)
+            Prefs.AUTO_MODEL_PROFILES -> state.copy(autoModelProfiles = value)
+            Prefs.SHOW_INFO_ICONS -> state.copy(showInfoIcons = value)
+            else -> return
+        }
+        Prefs.setBoolean(app, key, value)
     }
+
+    // -------------------------------------------------------------------------
+    // Model / profiles
+    // -------------------------------------------------------------------------
+
+    /** Selects a model file and, if enabled, applies its saved profile. */
+    fun selectModel(path: String) {
+        var next = state.copy(modelPath = path)
+        if (state.autoModelProfiles) {
+            ModelProfileStore.load(app, path)?.let { p ->
+                next = next.copy(
+                    vaePath = p.vaePath,
+                    prompt = p.prompt,
+                    negative = p.negative,
+                    width = p.width,
+                    height = p.height,
+                    steps = p.steps,
+                    cfg = p.cfg,
+                    sampler = p.sampler,
+                    scheduler = p.scheduler,
+                    strength = p.strength,
+                    flashAttn = p.flashAttn,
+                    loras = p.loras,
+                    status = "Applied saved profile for ${path.substringAfterLast('/')}"
+                )
+            }
+        }
+        state = next
+        state = state.copy(hasModelProfile = ModelProfileStore.load(app, path) != null)
+        GenEngine.invalidateContext()
+    }
+
+    fun saveModelProfile() {
+        val path = state.modelPath
+        if (path.isBlank()) {
+            state = state.copy(error = "Select a model before saving its profile")
+            return
+        }
+        ModelProfileStore.save(app, path, currentParams())
+        state = state.copy(
+            hasModelProfile = true,
+            status = "Profile saved for ${path.substringAfterLast('/')}"
+        )
+    }
+
+    fun removeModelProfile() {
+        val path = state.modelPath
+        if (path.isBlank()) return
+        ModelProfileStore.remove(app, path)
+        state = state.copy(hasModelProfile = false, status = "Profile removed")
+    }
+
+    // -------------------------------------------------------------------------
+    // Image-to-image / inpainting
+    // -------------------------------------------------------------------------
 
     fun setInitImage(uri: Uri) {
-        viewModelScope.launch(Dispatchers.IO) {
+        viewModelScope.launch {
             try {
-                val bmp = ImageUtils.loadScaled(getApplication(), uri)
-                if (bmp == null) {
-                    withContext(Dispatchers.Main) {
-                        state = state.copy(error = "Could not decode the selected image")
-                    }
+                val pair = withContext(Dispatchers.IO) {
+                    val bmp = ImageUtils.loadScaled(getApplication(), uri)
+                    if (bmp == null) null else bmp to ImageUtils.bitmapToChw(bmp)
+                }
+                if (pair == null) {
+                    state = state.copy(error = "Could not decode the selected image")
                     return@launch
                 }
-                val chw = ImageUtils.bitmapToChw(bmp)
-                withContext(Dispatchers.Main) {
-                    state = state.copy(
-                        initImage = bmp,
-                        initChw = chw,
-                        initW = bmp.width,
-                        initH = bmp.height,
-                        error = null
-                    )
-                }
+                val (bmp, chw) = pair
+                state = state.copy(
+                    initImage = bmp,
+                    initChw = chw,
+                    initW = bmp.width,
+                    initH = bmp.height,
+                    maskStrokes = emptyList(),
+                    error = null
+                )
             } catch (t: Throwable) {
-                withContext(Dispatchers.Main) {
-                    state = state.copy(error = "Could not load image: ${t.message}")
-                }
+                state = state.copy(error = "Could not load image: ${t.message}")
             }
         }
     }
 
     fun clearInitImage() {
-        state = state.copy(initImage = null, initChw = null, initW = 0, initH = 0)
-    }
-
-    private suspend fun ensureContextLocked(keyModel: String, keyVae: String, backend: Backend): Long {
-        val key = "$keyModel|$keyVae|${backend.label}|${state.flashAttn}"
-        if (ctxHandle != 0L && ctxKey == key) return ctxHandle
-        closeContext()
-        val device = backend.resolve(state.devicesText)
-        val threads = Runtime.getRuntime().availableProcessors().coerceIn(2, 8)
-        val handle = NativeSD.nativeCreateContext(
-            keyModel,
-            keyVae,
-            device,
-            threads,
-            state.flashAttn,
-            progressListener
+        state = state.copy(
+            initImage = null, initChw = null, initW = 0, initH = 0,
+            maskStrokes = emptyList()
         )
-        ctxHandle = handle
-        ctxKey = key
-        return handle
     }
 
-    fun closeContext() {
-        if (ctxHandle != 0L) {
-            NativeSD.nativeDestroyContext(ctxHandle)
-            ctxHandle = 0L
-            ctxKey = ""
+    /** Sizes the output to the initial image dimensions (rounded to 64). */
+    fun useInitImageSize() {
+        val w = state.initW
+        val h = state.initH
+        if (w <= 0 || h <= 0) return
+        state = state.copy(
+            width = MainViewModel.round64(w).coerceAtMost(1024),
+            height = MainViewModel.round64(h).coerceAtMost(1024)
+        )
+    }
+
+    fun addMaskStroke(stroke: MaskStroke) {
+        state = state.copy(maskStrokes = state.maskStrokes + stroke)
+    }
+
+    fun undoMaskStroke() {
+        if (state.maskStrokes.isEmpty()) return
+        state = state.copy(maskStrokes = state.maskStrokes.dropLast(1))
+    }
+
+    fun clearMaskStrokes() {
+        state = state.copy(maskStrokes = emptyList())
+    }
+
+    fun setMaskBrushSize(size: Float) {
+        state = state.copy(maskBrushSize = size.coerceIn(0.005f, 0.15f))
+    }
+
+    fun setMaskInverted(inverted: Boolean) {
+        state = state.copy(maskInverted = inverted)
+    }
+
+    /** Rasterizes the painted strokes into a planar U8 mask (255 = repaint). */
+    private fun rasterizeMask(): ByteArray? {
+        val s = state
+        val w = s.initW
+        val h = s.initH
+        if (w <= 0 || h <= 0 || s.maskStrokes.isEmpty()) return null
+        return try {
+            val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(bmp)
+            val paint = Paint().apply {
+                color = Color.WHITE
+                style = Paint.Style.FILL
+                isAntiAlias = true
+            }
+            for (stroke in s.maskStrokes) {
+                val r = stroke.radius * w
+                for (pt in stroke.points) {
+                    canvas.drawCircle(pt.x * w, pt.y * h, r, paint)
+                }
+            }
+            val px = IntArray(w * h)
+            bmp.getPixels(px, 0, w, 0, 0, w, h)
+            val plane = w * h
+            val out = ByteArray(3 * plane)
+            for (i in 0 until plane) {
+                val white = (px[i] ushr 24) > 127
+                val v = if (white xor s.maskInverted) 255 else 0
+                out[i] = v.toByte()
+                out[plane + i] = v.toByte()
+                out[2 * plane + i] = v.toByte()
+            }
+            out
+        } catch (_: Throwable) {
+            null
         }
     }
+
+    // -------------------------------------------------------------------------
+    // Generation / upscaling
+    // -------------------------------------------------------------------------
+
+    private fun currentParams(upscaled: Boolean = false): GenParams =
+        GenParams(
+            modelPath = state.modelPath,
+            vaePath = state.vaePath,
+            backend = state.backend.resolve(state.devicesText),
+            prompt = state.prompt,
+            negative = state.negative,
+            width = state.width,
+            height = state.height,
+            steps = state.steps,
+            cfg = state.cfg,
+            seed = state.seed,
+            sampler = state.sampler,
+            scheduler = state.scheduler,
+            strength = state.strength,
+            flashAttn = state.flashAttn,
+            loras = state.loras.filter { it.enabled },
+            initImageUsed = state.initImage != null,
+            maskUsed = state.maskStrokes.isNotEmpty(),
+            upscalerModel = if (upscaled) state.upscalerModel else "",
+            timeMs = System.currentTimeMillis()
+        )
 
     fun cancel() {
-        if (ctxHandle != 0L) {
-            try {
-                NativeSD.nativeCancel(ctxHandle)
-            } catch (_: Throwable) {
-            }
-        }
+        GenEngine.cancel()
+        state = state.copy(status = "Cancelling…")
     }
 
     fun generate() {
         val s = state
-        if (s.busy) return
-        if (s.modelPath.isBlank()) {
-            state = s.copy(error = "Select a model file (.gguf or .safetensors) first")
+        if (s.busy || GenEngine.isRunning) return
+        if (s.modelPath.isBlank() || !File(s.modelPath).exists()) {
+            state = s.copy(error = "Select a valid model file (.gguf or .safetensors) first")
             return
         }
-        if (!File(s.modelPath).exists()) {
-            state = s.copy(error = "Model file not found: ${s.modelPath}")
-            return
-        }
-        viewModelScope.launch {
-            state = state.copy(
-                busy = true,
-                error = null,
-                progress = null,
-                status = "Loading model / preparing",
-                savedUri = null
-            )
-            try {
-                val snapshot = state
-                val w = round64(snapshot.width)
-                val h = round64(snapshot.height)
-                val seed = if (snapshot.seed < 0L) Random.nextLong(1, Long.MAX_VALUE) else snapshot.seed
-                val loras = snapshot.loras.filter { it.enabled }
 
-                val result = withContext(Dispatchers.IO) {
-                    val handle = ensureContextLocked(snapshot.modelPath, snapshot.vaePath, snapshot.backend)
-                    val gen = NativeSD.nativeGenerate(
-                        handle,
-                        snapshot.prompt,
-                        snapshot.negative,
-                        w,
-                        h,
-                        snapshot.steps,
-                        snapshot.cfg,
-                        seed,
-                        snapshot.sampler,
-                        snapshot.scheduler,
-                        snapshot.strength,
-                        snapshot.initChw,
-                        snapshot.initW,
-                        snapshot.initH,
-                        loras.map { it.path }.toTypedArray(),
-                        loras.map { it.weight }.toFloatArray()
-                    )
-                    Triple(ImageUtils.chwToBitmap(gen.pixels, gen.width, gen.height), gen.width, gen.height)
-                }
-                state = state.copy(
-                    busy = false,
-                    progress = 1f,
-                    status = "Done (seed $seed)",
-                    resultImage = result.first,
-                    resultW = result.second,
-                    resultH = result.third,
-                    seed = seed
-                )
-            } catch (t: Throwable) {
-                state = state.copy(
-                    busy = false,
-                    error = t.message ?: "Generation failed",
-                    status = ""
-                )
-            }
-        }
+        val seed = if (s.seed < 0L) Random.nextLong(1, Long.MAX_VALUE) else s.seed
+        state = state.copy(
+            busy = true, error = null, progress = null, savedUri = null,
+            seed = seed,
+            status = "Loading model / preparing"
+        )
+
+        val snapshot = state
+        val w = round64(snapshot.width)
+        val h = round64(snapshot.height)
+        val loras = snapshot.loras.filter { it.enabled }
+        val maskChw = if (snapshot.initImage != null) rasterizeMask() else null
+        val params = currentParams().copy(width = w, height = h, seed = seed)
+        lastRunParams = params
+        lastRunWasUpscale = false
+
+        val request = com.saife48.tensordiff.engine.GenerateRequest(
+            params = params,
+            seed = seed,
+            initChw = snapshot.initChw,
+            initW = snapshot.initW,
+            initH = snapshot.initH,
+            maskChw = maskChw,
+            loraPaths = loras.map { it.path }.toTypedArray(),
+            loraMults = loras.map { it.weight }.toFloatArray()
+        )
+        GenEngine.generate(app, request, snapshot.backgroundGeneration)
     }
 
     fun upscale() {
         val s = state
-        if (s.busy) return
+        if (s.busy || GenEngine.isRunning) return
         val bmp = s.resultImage
         if (bmp == null) {
             state = s.copy(error = "Generate an image before upscaling")
@@ -275,45 +486,137 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             state = s.copy(error = "Select a Real-ESRGAN model (.gguf/.safetensors/.pth)")
             return
         }
+
+        state = state.copy(
+            busy = true, error = null, progress = null, savedUri = null,
+            status = "Upscaling"
+        )
+        val snapshot = state
+        lastRunWasUpscale = true
+        lastRunParams = currentParams(upscaled = true)
+        val chw = ImageUtils.bitmapToChw(bmp)
+        val device = snapshot.backend.resolve(snapshot.devicesText)
+        GenEngine.upscale(
+            app,
+            snapshot.upscalerModel,
+            device,
+            snapshot.upscaleTile,
+            chw,
+            bmp.width,
+            bmp.height,
+            snapshot.backgroundGeneration
+        )
+    }
+
+    // -------------------------------------------------------------------------
+    // History
+    // -------------------------------------------------------------------------
+
+    fun refreshHistory() {
         viewModelScope.launch {
-            state = state.copy(busy = true, error = null, progress = null, status = "Upscaling", savedUri = null)
-            try {
-                val snapshot = state
-                val chw = ImageUtils.bitmapToChw(bmp)
-                val result = withContext(Dispatchers.IO) {
-                    val device = snapshot.backend.resolve(snapshot.devicesText)
-                    val threads = Runtime.getRuntime().availableProcessors().coerceIn(2, 8)
-                    val res = NativeSD.nativeUpscale(
-                        snapshot.upscalerModel,
-                        device,
-                        threads,
-                        snapshot.upscaleTile,
-                        chw,
-                        bmp.width,
-                        bmp.height,
-                        progressListener
-                    )
-                    Triple(ImageUtils.chwToBitmap(res.pixels, res.width, res.height), res.width, res.height)
-                }
-                state = state.copy(
-                    busy = false,
-                    progress = 1f,
-                    status = "Upscaled to ${result.second}x${result.third}",
-                    resultImage = result.first,
-                    resultW = result.second,
-                    resultH = result.third
-                )
-            } catch (t: Throwable) {
-                state = state.copy(busy = false, error = t.message ?: "Upscale failed", status = "")
-            }
+            val entries = withContext(Dispatchers.IO) { HistoryStore.list(app) }
+            state = state.copy(history = entries)
         }
     }
 
+    fun deleteHistoryEntry(entry: HistoryEntry) {
+        HistoryStore.delete(app, entry)
+        refreshHistory()
+    }
+
+    fun clearHistory() {
+        HistoryStore.clear(app)
+        refreshHistory()
+    }
+
+    /** Loads the metadata of a past generation back into the settings. */
+    fun reuseHistoryParams(entry: HistoryEntry) {
+        val p = entry.params
+        state = state.copy(
+            prompt = p.prompt,
+            negative = p.negative,
+            width = p.width,
+            height = p.height,
+            steps = p.steps,
+            cfg = p.cfg,
+            seed = p.seed,
+            sampler = p.sampler,
+            scheduler = p.scheduler,
+            strength = p.strength,
+            loras = p.loras,
+            vaePath = if (p.vaePath.isNotBlank()) p.vaePath else state.vaePath,
+            status = "Loaded settings from history"
+        )
+    }
+
+    // -------------------------------------------------------------------------
+    // Presets
+    // -------------------------------------------------------------------------
+
+    private fun refreshPresets() {
+        state = state.copy(presets = PresetStore.list(app))
+    }
+
+    fun applyPreset(preset: Preset) {
+        if (preset.builtin) {
+            // Restore defaults without touching the model selection.
+            val d = PresetStore.defaultParams()
+            state = state.copy(
+                prompt = d.prompt,
+                negative = d.negative,
+                width = d.width,
+                height = d.height,
+                steps = d.steps,
+                cfg = d.cfg,
+                seed = d.seed,
+                sampler = d.sampler,
+                scheduler = d.scheduler,
+                strength = d.strength,
+                loras = emptyList(),
+                status = "Defaults restored"
+            )
+            return
+        }
+        val p = preset.params
+        state = state.copy(
+            prompt = p.prompt,
+            negative = p.negative,
+            width = p.width,
+            height = p.height,
+            steps = p.steps,
+            cfg = p.cfg,
+            seed = p.seed,
+            sampler = p.sampler,
+            scheduler = p.scheduler,
+            strength = p.strength,
+            loras = p.loras,
+            status = "Preset '${preset.name}' applied"
+        )
+    }
+
+    fun savePresetAs(name: String) {
+        if (PresetStore.save(app, name, currentParams())) {
+            refreshPresets()
+            state = state.copy(status = "Preset '$name' saved")
+        } else {
+            state = state.copy(error = "Preset name '$name' is reserved or empty")
+        }
+    }
+
+    fun deletePreset(preset: Preset) {
+        if (preset.builtin) return
+        PresetStore.delete(app, preset.name)
+        refreshPresets()
+    }
+
+    // -------------------------------------------------------------------------
+    // Saving
+    // -------------------------------------------------------------------------
+
     fun saveResult() {
         val bmp = state.resultImage ?: return
-        val ctx: Context = getApplication()
         val name = "tensordiff_${System.currentTimeMillis()}.png"
-        val uri = ImageUtils.savePng(ctx, bmp, name)
+        val uri = ImageUtils.savePng(app, bmp, name)
         state = state.copy(
             savedUri = uri,
             error = if (uri == null) "Could not save image (storage permission?)" else null,
@@ -321,8 +624,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         )
     }
 
+    fun setSeedFromRandom() {
+        state = state.copy(seed = Random.nextLong(1, Long.MAX_VALUE))
+    }
+
     override fun onCleared() {
-        closeContext()
+        GenEngine.closeContext()
         super.onCleared()
     }
 

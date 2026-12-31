@@ -6,7 +6,13 @@ Built with Kotlin + Jetpack Compose, no Flutter, targeting **arm64-v8a**
 (compiled for ARMv8.4-A + NEON + dotprod/fp16, tuned for the Pixel 7 Pro's
 Tensor G2 / Mali-G710).
 
-## Features (v1)
+> Versioned releases (with APKs and notes) are published on the
+> [Releases](https://github.com/Saife48/TensorFlow/releases) page.
+> The APK filename and in-app version are kept in sync (e.g. `TensorFlow-v1.1.0.apk`).
+> In-place updates preserve app data, history and presets because the package/signing
+> identity stays the same.
+
+## Features
 
 - **Core engine**: stable-diffusion.cpp integrated through a C++/JNI bridge
   (`app/src/main/cpp/sd_jni.cpp`) compiled with `-O3` and ARMv8.4-A/NEON flags.
@@ -17,9 +23,20 @@ Tensor G2 / Mali-G710).
   (diffusion models, optional separate VAE, LoRAs).
 - **Text-to-Image** with prompt, **negative prompt**, size, steps, CFG,
   seed, sampler and scheduler.
-- **Image-to-Image** with a picked image and denoise strength.
-- **LoRA loading** with per-LoRA weight.
+- **Image-to-Image** with a picked image and denoise strength, plus one-tap
+  "use image size for output".
+- **Inpainting**: paint a mask over the init image (brush size, undo, clear,
+  invert). Painted areas are regenerated via sd.cpp's native `mask_image`.
+- **LoRA loading** with per-LoRA weight and on/off.
 - **Real-ESRGAN upscaling** with a local upscaler model and tile size control.
+- **Preview toggle**: hide the on-screen preview without interrupting generation.
+- **Generation history**: saved PNGs + full metadata in app-private storage
+  (survives in-place updates), with reuse/delete.
+- **Custom presets** (save/apply/edit) and **per-model profiles**.
+- **Setting help** ("?" icons) explaining each setting.
+- **System resource monitor** (RAM / zRAM / swap / root availability) from procfs.
+- **Background generation** via a foreground service + wake lock (progress notification).
+- **Optional feature toggles** in Settings — every new feature can be turned on/off.
 
 ## Project layout
 
@@ -42,13 +59,13 @@ bash scripts/fetch_sd.sh           # downloads third_party/ stable-diffusion.cpp
 ./gradlew :app:assembleDebug
 ```
 
-The APK ends up at `app/build/outputs/apk/debug/app-debug.apk`.
+The APK ends up at `app/build/outputs/apk/debug/TensorFlow-v1.1.0.apk` (name tracks the version).
 
 ## CI
 
-Every push to `main` runs `.github/workflows/build.yml` on `ubuntu-latest` with
-JDK 17 and the Android NDK, builds `app-debug.apk` and uploads it as the
-`app-debug` artifact.
+Every push to `main` runs `.github/workflows/build.yml` (Ubuntu, JDK 17, Android NDK),
+builds the APK and uploads it as the `TensorFlow-APK` artifact. Tag pushes (`v*`) and manual
+dispatch also publish a GitHub Release with the APK attached and versioned notes from `docs/releases/`.
 
 ## Using the app
 

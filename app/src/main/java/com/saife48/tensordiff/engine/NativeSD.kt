@@ -47,6 +47,7 @@ object NativeSD {
         initImage: ByteArray?,
         initWidth: Int,
         initHeight: Int,
+        maskImage: ByteArray?,
         loraPaths: Array<String>,
         loraMults: FloatArray
     ): GenResult

@@ -9,6 +9,11 @@ val openclHeaders = rootProject.file("third_party/opencl/headers")
 val openclLib = rootProject.file("third_party/opencl/lib/libOpenCL.so")
 val vulkanHeaders = rootProject.file("third_party/vulkan/headers/include")
 
+// Sequential semantic versioning: 1.0.0 -> 1.1.0 -> ... The APK filename and
+// the internal versionName/versionCode are kept in sync from these values.
+val appVersion = "1.1.0"
+val appVersionCode = 2
+
 android {
     namespace = "com.saife48.tensordiff"
     compileSdk = 35
@@ -18,8 +23,8 @@ android {
         applicationId = "com.saife48.tensordiff"
         minSdk = 28
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = appVersionCode
+        versionName = appVersion
 
         ndk {
             // Pixel 7 Pro (Tensor G2) is arm64-v8a only.
@@ -70,9 +75,34 @@ android {
         }
     }
 
+    // Stable signing: CI and local builds share one committed key so new APKs
+    // install in place over previous versions, preserving app data, history
+    // and presets. (For a personal/self-distributed app; a production setup
+    // would keep this key in secrets instead of the repo.)
+    val keystoreFile = rootProject.file("app/keystore/tensordiff.keystore")
+    signingConfigs {
+        create("stable") {
+            if (keystoreFile.exists()) {
+                storeFile = keystoreFile
+                storePassword = "tensordiff123"
+                keyAlias = "tensordiff"
+                keyPassword = "tensordiff123"
+                storeType = "PKCS12"
+            }
+        }
+    }
+
     buildTypes {
+        debug {
+            if (keystoreFile.exists()) {
+                signingConfig = signingConfigs.getByName("stable")
+            }
+        }
         release {
             isMinifyEnabled = false
+            if (keystoreFile.exists()) {
+                signingConfig = signingConfigs.getByName("stable")
+            }
         }
     }
 
@@ -95,6 +125,15 @@ android {
         }
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
+        }
+    }
+
+    // Keep the APK filename synchronized with the version: TensorFlow-v1.1.0.apk
+    applicationVariants.all {
+        outputs.all {
+            (this as? com.android.build.gradle.internal.api.BaseVariantOutputImpl)?.let {
+                it.outputFileName = "TensorFlow-v${appVersion}.apk"
+            }
         }
     }
 }
