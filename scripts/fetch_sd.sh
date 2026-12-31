@@ -56,4 +56,16 @@ if [ ! -f "$OPENCL_DIR/lib/libOpenCL.so" ]; then
     rm -f "$STUB"
 fi
 
+echo "==> Fetching Khronos Vulkan headers (the NDK ships only the C API; ggml's Vulkan backend needs the C++ bindings)"
+VULKAN_HEADERS_TAG="vulkan-sdk-1.4.309.0"
+VULKAN_DIR="$THIRD/vulkan/headers"
+if [ ! -f "$VULKAN_DIR/include/vulkan/vulkan.hpp" ]; then
+    mkdir -p "$VULKAN_DIR"
+    curl -sSL -o "$THIRD/vulkan-headers.tar.gz" \
+        "https://github.com/KhronosGroup/Vulkan-Headers/archive/refs/tags/${VULKAN_HEADERS_TAG}.tar.gz"
+    tar xzf "$THIRD/vulkan-headers.tar.gz" -C "$VULKAN_DIR" --strip-components=1 \
+        "Vulkan-Headers-${VULKAN_HEADERS_TAG}/include"
+    rm -f "$THIRD/vulkan-headers.tar.gz"
+fi
+
 echo "==> Ready: $SD_DIR"

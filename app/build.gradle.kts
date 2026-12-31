@@ -7,6 +7,7 @@ plugins {
 val sdRoot = rootProject.file("third_party/stable-diffusion.cpp")
 val openclHeaders = rootProject.file("third_party/opencl/headers")
 val openclLib = rootProject.file("third_party/opencl/lib/libOpenCL.so")
+val vulkanHeaders = rootProject.file("third_party/vulkan/headers/include")
 
 android {
     namespace = "com.saife48.tensordiff"
@@ -41,6 +42,7 @@ android {
                 )
                 arguments += listOf(
                     "-DSD_ROOT=${sdRoot.absolutePath}",
+                    "-DVULKAN_HEADERS_DIR=${vulkanHeaders.absolutePath}",
                     "-DOpenCL_INCLUDE_DIR=${openclHeaders.absolutePath}",
                     "-DOpenCL_LIBRARY=${openclLib.absolutePath}",
                     "-DSD_VULKAN=ON",

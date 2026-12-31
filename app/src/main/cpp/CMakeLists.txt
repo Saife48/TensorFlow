@@ -58,6 +58,14 @@ set(GGML_HIP OFF CACHE BOOL "" FORCE)
 set(GGML_SYCL OFF CACHE BOOL "" FORCE)
 set(GGML_RPC OFF CACHE BOOL "" FORCE)
 
+# ggml's Vulkan backend includes <vulkan/vulkan.hpp> (C++ bindings), which the
+# NDK does not ship. The fetched Khronos Vulkan headers provide a consistent
+# C + C++ set and take precedence over the NDK's C-only headers.
+if(DEFINED VULKAN_HEADERS_DIR AND EXISTS "${VULKAN_HEADERS_DIR}/vulkan/vulkan.hpp")
+    include_directories(BEFORE SYSTEM "${VULKAN_HEADERS_DIR}")
+    message(STATUS "tensordiff: Vulkan-Hpp headers from ${VULKAN_HEADERS_DIR}")
+endif()
+
 add_subdirectory("${SD_ROOT}" "${CMAKE_CURRENT_BINARY_DIR}/stable-diffusion")
 
 # ---------------------------------------------------------------------------
