@@ -8,9 +8,11 @@
 #include <android/log.h>
 
 #include <cstring>
+#include <cstdint>
 #include <string>
 #include <vector>
 #include <signal.h>
+#include <ucontext.h>
 #include <unistd.h>
 #include <fcntl.h>
 
@@ -31,21 +33,45 @@ static void write_str(int fd, const char* s) {
     if (n > 0) write(fd, s, n);
 }
 
-static void crash_signal_handler(int sig) {
+static void write_int(int fd, int s) {
+    char tmp[16]; int t = 0;
+    if (s == 0) { tmp[t++] = '0'; }
+    else {
+        unsigned int u = (s < 0) ? (unsigned int)(-s) : (unsigned int)s;
+        if (s < 0) write_str(fd, "-");
+        while (u > 0 && t < 15) { tmp[t++] = char('0' + (u % 10)); u /= 10; }
+    }
+    while (t > 0) { char c = tmp[--t]; write(fd, &c, 1); }
+}
+
+static void write_hex(int fd, uintptr_t v) {
+    const char* hex = "0123456789abcdef";
+    char buf[2 + sizeof(uintptr_t) * 2 + 1];
+    size_t n = 0;
+    buf[n++] = '0'; buf[n++] = 'x';
+    for (int shift = (int)(sizeof(uintptr_t) * 8 - 4); shift >= 0; shift -= 4) {
+        buf[n++] = hex[(v >> shift) & 0xF];
+    }
+    write(fd, buf, n);
+}
+
+static void crash_signal_handler(int sig, siginfo_t* info, void* uctx) {
     if (g_crashFilePath[0] != '\0') {
         int fd = open(g_crashFilePath, O_WRONLY | O_CREAT | O_APPEND, 0600);
         if (fd >= 0) {
-            const char* prefix = "FATAL: native signal ";
-            write_str(fd, prefix);
-            // async-signal-safe int to string
-            char tmp[16]; int t = 0; int s = sig;
-            if (s == 0) { tmp[t++] = '0'; }
-            else {
-                unsigned int u = (s < 0) ? (unsigned int)(-s) : (unsigned int)s;
-                if (s < 0) write_str(fd, "-");
-                while (u > 0 && t < 15) { tmp[t++] = char('0' + (u % 10)); u /= 10; }
+            write_str(fd, "FATAL: native signal ");
+            write_int(fd, sig);
+            if (info) {
+                write_str(fd, " code=");
+                write_int(fd, info->si_code);
+                write_str(fd, " addr=");
+                write_hex(fd, (uintptr_t) info->si_addr);
             }
-            while (t > 0) { char c = tmp[--t]; write(fd, &c, 1); }
+            if (uctx) {
+                auto* uc = static_cast<ucontext_t*>(uctx);
+                write_str(fd, " pc=");
+                write_hex(fd, (uintptr_t) uc->uc_mcontext.pc);
+            }
             write_str(fd, "\nNative crash captured. Reopen the app and tap Logs to see last native errors.\n");
             close(fd);
         }
@@ -58,9 +84,9 @@ static void crash_signal_handler(int sig) {
 static void install_crash_handlers() {
     struct sigaction sa;
     memset(&sa, 0, sizeof(sa));
-    sa.sa_handler = crash_signal_handler;
+    sa.sa_sigaction = crash_signal_handler;
     sigemptyset(&sa.sa_mask);
-    sa.sa_flags = SA_RESETHAND;
+    sa.sa_flags = SA_SIGINFO | SA_RESETHAND;
     sigaction(SIGSEGV, &sa, nullptr);
     sigaction(SIGABRT, &sa, nullptr);
     sigaction(SIGFPE, &sa, nullptr);
@@ -355,6 +381,9 @@ Java_com_saife48_tensordiff_engine_NativeSD_nativeCreateContext(
     if (ok && jThreads > 0) ok = sd_opt_set_int(opt, "n_threads", jThreads) == SD_STATUS_OK;
     if (ok) ok = sd_opt_set_bool(opt, "flash_attn", jFlashAttn != 0) == SD_STATUS_OK;
 
+    LOGI("Creating context: model=%s diffusion=%s clip_l=%s clip_g=%s t5xxl=%s vae=%s backend=%s threads=%d flash_attn=%d",
+         model_path.c_str(), diffusion_model_path.c_str(), clip_l_path.c_str(), clip_g_path.c_str(),
+         t5xxl_path.c_str(), vae_path.c_str(), backend.c_str(), (int) jThreads, (int) jFlashAttn);
     sd_ctx_t* ctx = nullptr;
     sd_status_t status = ok ? SD_STATUS_OK : SD_STATUS_INVALID_ARGUMENT;
     if (ok) {
@@ -363,7 +392,7 @@ Java_com_saife48_tensordiff_engine_NativeSD_nativeCreateContext(
     sd_opt_free(opt);
 
     if (status != SD_STATUS_OK || !ctx) {
-        LOGI("sd_ctx_create failed: %s", last_error());
+        LOGE("sd_ctx_create failed: %s", last_error());
         throw_runtime(env, last_error());
         return 0;
     }

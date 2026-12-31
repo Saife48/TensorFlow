@@ -188,7 +188,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private suspend fun handleDone(s: EngineState.Done) {
         val res = s.result
         if (res == null) {
-            state = state.copy(busy = false, progress = null, status = "Done")
+            if (s.op == GenEngine.OP_LOAD) {
+                LogStore.i("engine", "Model loaded successfully")
+                state = state.copy(busy = false, progress = 1f, status = "Model loaded · ready to generate")
+            } else {
+                state = state.copy(busy = false, progress = null, status = "Done")
+            }
             return
         }
         LogStore.i("engine", "${s.op} finished: ${res.width}x${res.height}")
@@ -451,6 +456,40 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun cancel() {
         GenEngine.cancel()
         state = state.copy(status = "Cancelling…")
+    }
+
+    /** Explicitly loads the selected model into the native engine (no image generated). */
+    fun loadModel() {
+        val s = state
+        if (s.busy || GenEngine.isRunning) return
+        val hasMain = s.modelPath.isNotBlank() && File(s.modelPath).exists()
+        val hasDiff = s.diffusionModelPath.isNotBlank() && File(s.diffusionModelPath).exists()
+        if (!hasMain && !hasDiff) {
+            state = s.copy(error = "Select a model file first, or set a diffusion model path")
+            return
+        }
+        state = state.copy(busy = true, error = null, progress = null, status = "Loading model…")
+        val device = s.backend.resolve(s.devicesText)
+        LogStore.i(
+            "engine",
+            "Load start model='${s.modelPath}' diffusion='${s.diffusionModelPath}' " +
+                "clip_l='${s.clipLPath}' clip_g='${s.clipGPath}' t5xxl='${s.t5xxlPath}' " +
+                "vae='${s.vaePath}' backend='$device' flash=${s.flashAttn}"
+        )
+        GenEngine.loadModel(
+            app,
+            com.saife48.tensordiff.engine.LoadParams(
+                modelPath = s.modelPath,
+                vaePath = s.vaePath,
+                backend = device,
+                diffusionModelPath = s.diffusionModelPath,
+                clipLPath = s.clipLPath,
+                clipGPath = s.clipGPath,
+                t5xxlPath = s.t5xxlPath,
+                flashAttn = s.flashAttn
+            ),
+            s.backgroundGeneration
+        )
     }
 
     fun generate() {

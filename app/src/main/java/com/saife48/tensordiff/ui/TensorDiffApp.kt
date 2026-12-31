@@ -8,6 +8,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.Settings
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
@@ -68,6 +69,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.saife48.tensordiff.MainViewModel
 import com.saife48.tensordiff.engine.Backend
 import com.saife48.tensordiff.engine.ImageUtils
+import com.saife48.tensordiff.engine.LogStore
 import com.saife48.tensordiff.engine.LoraSelection
 import com.saife48.tensordiff.engine.Prefs
 import java.io.File
@@ -98,12 +100,15 @@ fun TensorDiffApp(vm: MainViewModel = viewModel()) {
         Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
     }
     var modelFiles by remember { mutableStateOf<List<File>>(emptyList()) }
+    var activeModelDir by remember { mutableStateOf(downloadsDir) }
     var storageGranted by remember { mutableStateOf(false) }
     var notificationsGranted by remember { mutableStateOf(false) }
     val refreshKey = remember { mutableIntStateOf(0) }
 
     fun refresh() {
-        modelFiles = ImageUtils.listModelFiles(downloadsDir)
+        val saved = Prefs.getString(context, Prefs.MODEL_DIR)
+        activeModelDir = File(saved).takeIf { it.isDirectory } ?: downloadsDir
+        modelFiles = ImageUtils.listModelFiles(activeModelDir)
         storageGranted = hasStorageAccess(context)
         notificationsGranted = hasNotificationAccess(context)
     }
@@ -137,6 +142,33 @@ fun TensorDiffApp(vm: MainViewModel = viewModel()) {
         ActivityResultContracts.GetContent()
     ) { uri: Uri? ->
         if (uri != null) vm.setInitImage(uri)
+        refreshKey.intValue++
+    }
+
+    val pickModelFolder = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            try {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                )
+            } catch (_: Throwable) {
+            }
+            val path = ImageUtils.treeUriToPath(context, uri)
+            if (path != null) {
+                Prefs.setString(context, Prefs.MODEL_DIR, path)
+                LogStore.i("model", "Model folder selected: $path")
+                Toast.makeText(context, "Model folder: $path", Toast.LENGTH_SHORT).show()
+            } else {
+                Toast.makeText(
+                    context,
+                    "Could not resolve folder path. Grant storage access and pick a folder on internal storage.",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
         refreshKey.intValue++
     }
 
@@ -235,8 +267,9 @@ fun TensorDiffApp(vm: MainViewModel = viewModel()) {
             // -------------------------------------------------- Model
             SectionCard(
                 "Model",
-                "Local diffusion model (.gguf or .safetensors) from /sdcard/Download. " +
-                    "Weights stay on your device; nothing is uploaded."
+                "Local diffusion model (.gguf or .safetensors). Tap 'Pick folder' to browse " +
+                    "any folder, or paste a path directly. Tap 'Load model' to load weights " +
+                    "before generating. Weights stay on your device; nothing is uploaded."
             ) {
                 if (!storageGranted) {
                     Button(onClick = { requestStorageAccess() }) {
@@ -248,13 +281,14 @@ fun TensorDiffApp(vm: MainViewModel = viewModel()) {
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    TextButton(onClick = { refreshKey.intValue++ }) { Text("Refresh file list") }
-                    Text(
-                        "${downloadsDir.absolutePath} · ${modelFiles.size} files",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                    TextButton(onClick = { pickModelFolder.launch(null) }) { Text("Pick folder") }
+                    TextButton(onClick = { refreshKey.intValue++ }) { Text("Refresh") }
                 }
+                Text(
+                    "${activeModelDir.absolutePath} · ${modelFiles.size} model files",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
                 OutlinedTextField(
                     value = state.modelPath,
                     onValueChange = { v -> vm.update { it.copy(modelPath = v) } },
@@ -262,6 +296,22 @@ fun TensorDiffApp(vm: MainViewModel = viewModel()) {
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
+                Spacer(Modifier.height(4.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = { vm.loadModel() },
+                        enabled = !state.busy && (state.modelPath.isNotBlank() || state.diffusionModelPath.isNotBlank()),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(if (state.busy) "Loading…" else "Load model")
+                    }
+                    OutlinedButton(
+                        onClick = { vm.cancel() },
+                        enabled = state.busy
+                    ) {
+                        Text("Cancel")
+                    }
+                }
                 Spacer(Modifier.height(4.dp))
                 FileList(
                     files = modelFiles,
@@ -585,7 +635,7 @@ fun TensorDiffApp(vm: MainViewModel = viewModel()) {
                 val allCandidates = if (candidates.isEmpty()) modelFiles else candidates
                 if (allCandidates.isEmpty()) {
                     Text(
-                        "No candidate LoRA files in Download (name should contain 'lora').",
+                        "No model files in the selected folder (LoRA names usually contain 'lora').",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

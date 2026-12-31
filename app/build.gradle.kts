@@ -11,8 +11,8 @@ val vulkanHeaders = rootProject.file("third_party/vulkan/headers/include")
 
 // Sequential semantic versioning: 1.0.0 -> 1.1.0 -> 1.1.1 -> 1.1.2 ... The APK filename and
 // the internal versionName/versionCode are kept in sync from these values.
-val appVersion = "1.1.2"
-val appVersionCode = 4
+val appVersion = "1.1.3"
+val appVersionCode = 5
 
 android {
     namespace = "com.saife48.tensordiff"
@@ -33,17 +33,19 @@ android {
 
         externalNativeBuild {
             cmake {
-                // ARMv8.4-A + NEON + dotprod/fp16 for the Cortex-A78/A55 cluster on Tensor G2.
+                // Tensor G2 (Pixel 7 Pro) uses Cortex-A78/A55 cores: ARMv8.2-A with
+                // dotprod + fp16. armv8.4-A lets clang emit instructions these cores
+                // do not implement, causing SIGILL (signal 4) on every backend.
                 cppFlags += listOf(
                     "-O3",
-                    "-march=armv8.4-a+dotprod+fp16",
+                    "-march=armv8.2-a+dotprod+fp16",
                     "-fexceptions",
                     "-frtti",
                     "-Wno-deprecated-declarations"
                 )
                 cFlags += listOf(
                     "-O3",
-                    "-march=armv8.4-a+dotprod+fp16"
+                    "-march=armv8.2-a+dotprod+fp16"
                 )
                 arguments += listOf(
                     "-DSD_ROOT=${sdRoot.absolutePath}",
@@ -128,7 +130,7 @@ android {
         }
     }
 
-    // Keep the APK filename synchronized with the version: TensorFlow-v1.1.2.apk
+    // Keep the APK filename synchronized with the version: TensorFlow-v1.1.3.apk
     applicationVariants.all {
         outputs.all {
             (this as? com.android.build.gradle.internal.api.BaseVariantOutputImpl)?.let {

@@ -6,6 +6,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
+import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.graphics.ImageDecoder
 import java.io.File
@@ -90,6 +91,27 @@ object ImageUtils {
     }
 
     private val modelExtensions = setOf("gguf", "safetensors", "ckpt", "pt", "pth")
+
+    /**
+     * Resolves a SAF tree URI (ACTION_OPEN_DOCUMENT_TREE) to a real filesystem path
+     * so native code can open the files directly. Works for primary shared storage
+     * ("primary:Download/Models") and raw paths ("raw:/storage/emulated/0/...").
+     */
+    fun treeUriToPath(context: Context, uri: Uri): String? {
+        return try {
+            val docId = DocumentsContract.getTreeDocumentId(uri)
+            val path = when {
+                docId.startsWith("raw:") -> docId.removePrefix("raw:")
+                docId.startsWith("primary:") ->
+                    "/storage/emulated/0/" + docId.removePrefix("primary:").trimStart('/')
+                else -> return null
+            }
+            val dir = File(path)
+            if (dir.isDirectory) dir.absolutePath else null
+        } catch (_: Throwable) {
+            null
+        }
+    }
 
     /** Lists candidate model / LoRA / upscaler files in a directory. */
     fun listModelFiles(dir: File): List<File> {

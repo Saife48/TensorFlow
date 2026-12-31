@@ -16,6 +16,7 @@ object Prefs {
     const val AUTO_MODEL_PROFILES = "auto_model_profiles"
     const val SHOW_INFO_ICONS = "show_info_icons"
     const val HISTORY_LIMIT = "history_limit"
+    const val MODEL_DIR = "model_dir"
 
     private fun prefs(context: Context) =
         context.applicationContext.getSharedPreferences(FILE, Context.MODE_PRIVATE)
@@ -32,5 +33,12 @@ object Prefs {
 
     fun setInt(context: Context, key: String, value: Int) {
         prefs(context).edit().putInt(key, value).apply()
+    }
+
+    fun getString(context: Context, key: String, default: String = ""): String =
+        prefs(context).getString(key, default) ?: default
+
+    fun setString(context: Context, key: String, value: String) {
+        prefs(context).edit().putString(key, value).apply()
     }
 }

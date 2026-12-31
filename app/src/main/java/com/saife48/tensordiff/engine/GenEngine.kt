@@ -36,6 +36,18 @@ data class GenerateRequest(
     val loraMults: FloatArray
 )
 
+/** Paths/options needed to explicitly load a model context before generating. */
+data class LoadParams(
+    val modelPath: String,
+    val vaePath: String,
+    val backend: String,
+    val diffusionModelPath: String,
+    val clipLPath: String,
+    val clipGPath: String,
+    val t5xxlPath: String,
+    val flashAttn: Boolean
+)
+
 /**
  * Singleton engine owning the native stable-diffusion.cpp context.
  *
@@ -48,6 +60,7 @@ data class GenerateRequest(
 object GenEngine {
     const val OP_GENERATE = "generate"
     const val OP_UPSCALE = "upscale"
+    const val OP_LOAD = "load"
 
     private val executor: ExecutorService = Executors.newSingleThreadExecutor()
 
@@ -113,6 +126,28 @@ object GenEngine {
             } catch (_: Throwable) {
             }
         }
+    }
+
+    /** Explicitly loads (and caches) the native model context on the worker thread. */
+    fun loadModel(context: Context, p: LoadParams, startService: Boolean): Boolean {
+        if (isRunning) return false
+        _progress.value = EngineProgress("loading", 0, 0)
+        _state.value = EngineState.Running(OP_LOAD, "Loading model")
+        if (startService) startForegroundService(context)
+        executor.execute {
+            val result: Result<GenResult?> = try {
+                ensureContext(
+                    p.modelPath, p.vaePath, p.backend,
+                    p.diffusionModelPath, p.clipLPath, p.clipGPath, p.t5xxlPath,
+                    p.flashAttn
+                )
+                Result.success(null)
+            } catch (t: Throwable) {
+                Result.failure(t)
+            }
+            publishResult(OP_LOAD, result)
+        }
+        return true
     }
 
     /**
@@ -181,7 +216,7 @@ object GenEngine {
         return true
     }
 
-    private fun publishResult(op: String, result: Result<GenResult>) {
+    private fun publishResult(op: String, result: Result<GenResult?>) {
         _state.value = result.fold(
             onSuccess = { EngineState.Done(op, it) },
             onFailure = { EngineState.Failed(op, it.message ?: "Operation failed") }
