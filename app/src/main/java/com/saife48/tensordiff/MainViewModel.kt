@@ -19,6 +19,7 @@ import com.saife48.tensordiff.engine.GenParams
 import com.saife48.tensordiff.engine.HistoryEntry
 import com.saife48.tensordiff.engine.HistoryStore
 import com.saife48.tensordiff.engine.ImageUtils
+import com.saife48.tensordiff.engine.LogStore
 import com.saife48.tensordiff.engine.LoraSelection
 import com.saife48.tensordiff.engine.MaskStroke
 import com.saife48.tensordiff.engine.ModelProfileStore
@@ -169,6 +170,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         GenEngine.acknowledge()
                     }
                     is EngineState.Failed -> {
+                        LogStore.e("engine", "${s.op} failed: ${s.message}")
                         state = state.copy(
                             busy = false, progress = null, status = "",
                             error = s.message
@@ -189,6 +191,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             state = state.copy(busy = false, progress = null, status = "Done")
             return
         }
+        LogStore.i("engine", "${s.op} finished: ${res.width}x${res.height}")
         val wasUpscale = lastRunWasUpscale
         val autoHistory = state.autoHistory
         val runParams = lastRunParams
@@ -225,7 +228,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun refreshDevices() {
         viewModelScope.launch {
             val devices = NativeSD.listDevices()
-            state = state.copy(devicesText = devices)
+            val sys = NativeSD.systemInfo()
+            val ver = NativeSD.version()
+            state = state.copy(devicesText = devices, systemInfo = sys, engineVersion = ver)
+            LogStore.i("device", "Engine $ver")
+            LogStore.d("device", "systemInfo=$sys")
+            LogStore.d("device", "devices=$devices")
         }
     }
 
@@ -470,6 +478,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val params = currentParams().copy(width = w, height = h, seed = seed)
         lastRunParams = params
         lastRunWasUpscale = false
+        LogStore.i("engine", "Generate start model='${params.modelPath}' diffusion='${params.diffusionModelPath}' vae='${params.vaePath}' backend='${params.backend}' ${params.width}x${params.height} steps=${params.steps} cfg=${params.cfg} sampler=${params.sampler} sched=${params.scheduler} seed=${params.seed} flash=${params.flashAttn} img2img=${params.initImageUsed} mask=${params.maskUsed} loras=${params.loras.size}")
 
         val request = com.saife48.tensordiff.engine.GenerateRequest(
             params = params,
@@ -504,6 +513,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val snapshot = state
         lastRunWasUpscale = true
         lastRunParams = currentParams(upscaled = true)
+        LogStore.i("engine", "Upscale start model='${snapshot.upscalerModel}' backend='${snapshot.backend.resolve(snapshot.devicesText)}' tile=${snapshot.upscaleTile} src=${bmp.width}x${bmp.height}")
         val chw = ImageUtils.bitmapToChw(bmp)
         val device = snapshot.backend.resolve(snapshot.devicesText)
         GenEngine.upscale(
@@ -643,6 +653,28 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         super.onCleared()
     }
 
+    fun logSettingsSummary(): String {
+        val s = state
+        val ver = try { app.packageManager.getPackageInfo(app.packageName,0).versionName ?: "?" } catch (_:Throwable) { "?" }
+        return buildString {
+            appendLine("app_version=$ver")
+            appendLine("engine_version=${s.engineVersion}")
+            appendLine("backend=${s.backend.label} (resolved=${s.backend.resolve(s.devicesText)})")
+            appendLine("model=${s.modelPath}")
+            appendLine("vae=${s.vaePath}")
+            appendLine("diffusion_model=${s.diffusionModelPath}")
+            appendLine("clip_l=${s.clipLPath}")
+            appendLine("clip_g=${s.clipGPath}")
+            appendLine("t5xxl=${s.t5xxlPath}")
+            appendLine("upscaler=${s.upscalerModel}")
+            appendLine("size=${s.width}x${s.height} steps=${s.steps} cfg=${s.cfg} seed=${s.seed}")
+            appendLine("sampler=${s.sampler} scheduler=${s.scheduler} strength=${s.strength} flash_attn=${s.flashAttn}")
+            appendLine("init_image=${s.initImage != null} mask_strokes=${s.maskStrokes.size} mask_inverted=${s.maskInverted}")
+            appendLine("loras=${s.loras.joinToString { it.path.substringAfterLast('/') + ':' + it.weight + ':' + (if(it.enabled) "on" else "off") }}")
+            appendLine("background_generation=${s.backgroundGeneration} auto_history=${s.autoHistory} preview=${s.showPreview}")
+            append("devices=${s.devicesText.replace("\n"," | ")}")
+        }
+    }
     companion object {
         fun round64(v: Int): Int = ((v.coerceIn(64, 2048) + 32) / 64) * 64
     }

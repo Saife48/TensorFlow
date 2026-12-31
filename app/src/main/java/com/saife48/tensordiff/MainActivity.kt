@@ -9,11 +9,18 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
+import com.saife48.tensordiff.engine.LogStore
+import com.saife48.tensordiff.engine.NativeSD
 import com.saife48.tensordiff.ui.TensorDiffApp
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        LogStore.init(applicationContext)
+        try { NativeSD.installCrashFile(applicationContext) } catch (_: Throwable) {}
+        val ver = try { packageManager.getPackageInfo(packageName, 0).versionName ?: "?" } catch (_: Throwable) { "?" }
+        LogStore.i("app", "TensorFlow started (version $ver)")
+        LogStore.i("device", "Device: ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL} SDK ${android.os.Build.VERSION.SDK_INT} ABIs=${android.os.Build.SUPPORTED_ABIS.joinToString()}")
         setContent {
             TensorDiffTheme {
                 TensorDiffApp()

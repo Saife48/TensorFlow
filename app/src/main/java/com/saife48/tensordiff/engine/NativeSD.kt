@@ -11,6 +11,18 @@ object NativeSD {
         System.loadLibrary("tensordiff")
     }
 
+    external fun nativeSetCrashFilePath(path: String)
+
+    fun installCrashFile(context: android.content.Context) {
+        try {
+            val f = java.io.File(context.filesDir, "logs/last_crash.txt")
+            f.parentFile?.mkdirs()
+            nativeSetCrashFilePath(f.absolutePath)
+        } catch (t: Throwable) {
+            LogStore.w("native", "Could not install native crash file: undefined")
+        }
+    }
+
     external fun nativeListDevices(): String
     external fun nativeSystemInfo(): String
     external fun nativeVersion(): String

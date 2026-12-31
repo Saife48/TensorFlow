@@ -28,6 +28,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -158,18 +159,33 @@ fun TensorDiffApp(vm: MainViewModel = viewModel()) {
 
     val appVersion = remember { appVersionName(context) }
 
+    var showLogs by remember { mutableStateOf(false) }
+    if (showLogs) {
+        LogViewerDialog(
+            onDismiss = { showLogs = false },
+            settingsSummary = { vm.logSettingsSummary() }
+        )
+    }
+
     Scaffold(
         topBar = {
-            TopAppBar(title = {
-                Column {
-                    Text("TensorFlow", fontWeight = FontWeight.Bold)
-                    Text(
-                        "local diffusion · arm64-v8a · v$appVersion",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+            TopAppBar(
+                title = {
+                    Column {
+                        Text("TensorFlow", fontWeight = FontWeight.Bold)
+                        Text(
+                            "local diffusion · arm64-v8a · v$appVersion",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                },
+                actions = {
+                    IconButton(onClick = { showLogs = true }) {
+                        Icon(Icons.Filled.BugReport, contentDescription = "Debug logs")
+                    }
                 }
-            })
+            )
         }
     ) { padding ->
         Column(

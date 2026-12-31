@@ -10,6 +10,9 @@
 #include <cstring>
 #include <string>
 #include <vector>
+#include <signal.h>
+#include <unistd.h>
+#include <fcntl.h>
 
 #include "stable-diffusion.h"
 
@@ -18,6 +21,67 @@
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, TAG, __VA_ARGS__)
 
 static JavaVM* g_vm = nullptr;
+static jclass g_logStoreClass = nullptr;
+static jmethodID g_logStoreNativeLog = nullptr;
+static char g_crashFilePath[1024] = {0};
+
+static void write_str(int fd, const char* s) {
+    if (!s) return;
+    size_t n = 0; while (s[n]) n++;
+    if (n > 0) write(fd, s, n);
+}
+
+static void crash_signal_handler(int sig) {
+    if (g_crashFilePath[0] != '\0') {
+        int fd = open(g_crashFilePath, O_WRONLY | O_CREAT | O_APPEND, 0600);
+        if (fd >= 0) {
+            const char* prefix = "FATAL: native signal ";
+            write_str(fd, prefix);
+            // async-signal-safe int to string
+            char tmp[16]; int t = 0; int s = sig;
+            if (s == 0) { tmp[t++] = '0'; }
+            else {
+                unsigned int u = (s < 0) ? (unsigned int)(-s) : (unsigned int)s;
+                if (s < 0) write_str(fd, "-");
+                while (u > 0 && t < 15) { tmp[t++] = char('0' + (u % 10)); u /= 10; }
+            }
+            while (t > 0) { char c = tmp[--t]; write(fd, &c, 1); }
+            write_str(fd, "\nNative crash captured. Reopen the app and tap Logs to see last native errors.\n");
+            close(fd);
+        }
+    }
+    // Restore default and re-raise so the system handles it normally.
+    signal(sig, SIG_DFL);
+    raise(sig);
+}
+
+static void install_crash_handlers() {
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_handler = crash_signal_handler;
+    sigemptyset(&sa.sa_mask);
+    sa.sa_flags = SA_RESETHAND;
+    sigaction(SIGSEGV, &sa, nullptr);
+    sigaction(SIGABRT, &sa, nullptr);
+    sigaction(SIGFPE, &sa, nullptr);
+    sigaction(SIGILL, &sa, nullptr);
+    sigaction(SIGBUS, &sa, nullptr);
+}
+
+static JNIEnv* getEnvForCurrentThread(bool* didAttach) {
+    *didAttach = false;
+    if (!g_vm) return nullptr;
+    JNIEnv* env = nullptr;
+    if (g_vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) == JNI_OK) {
+        return env;
+    }
+    // Native callback threads (ggml/Vulkan workers) are not JVM-attached.
+    if (g_vm->AttachCurrentThread(&env, nullptr) == JNI_OK) {
+        *didAttach = true;
+        return env;
+    }
+    return nullptr;
+}
 
 // ---------------------------------------------------------------------------
 // Logging
@@ -37,12 +101,51 @@ static void log_cb(enum sd_log_level_t level, const char* text, void* /*data*/) 
         case SD_LOG_ERROR:   prio = ANDROID_LOG_ERROR; break;
     }
     __android_log_print(prio, TAG, "sd: %.*s", (int) len, text);
+
+    // Mirror into the in-app log buffer (best-effort; never crash).
+    if (g_vm && g_logStoreClass && g_logStoreNativeLog) {
+        bool didAttach = false;
+        JNIEnv* env = getEnvForCurrentThread(&didAttach);
+        if (env) {
+            jstring jmsg = env->NewStringUTF(std::string(text, len).c_str());
+            if (jmsg) {
+                env->CallStaticVoidMethod(g_logStoreClass, g_logStoreNativeLog, (jint) level, jmsg);
+                env->DeleteLocalRef(jmsg);
+            }
+            if (env->ExceptionCheck()) {
+                env->ExceptionClear();
+            }
+            // Do not detach: ggml may reuse the thread and reattaching is costly.
+            (void) didAttach;
+        }
+    }
 }
 
 extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void* /*reserved*/) {
     g_vm = vm;
+    JNIEnv* env = nullptr;
+    if (vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) == JNI_OK && env) {
+        jclass cls = env->FindClass("com/saife48/tensordiff/engine/LogStore");
+        if (cls) {
+            g_logStoreClass = reinterpret_cast<jclass>(env->NewGlobalRef(cls));
+            g_logStoreNativeLog = env->GetStaticMethodID(cls, "nativeLog", "(ILjava/lang/String;)V");
+            env->DeleteLocalRef(cls);
+            if (env->ExceptionCheck()) env->ExceptionClear();
+        } else if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+        }
+    }
     sd_set_log_callback(log_cb, nullptr, false);
+    install_crash_handlers();
     return JNI_VERSION_1_6;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_saife48_tensordiff_engine_NativeSD_nativeSetCrashFilePath(
+        JNIEnv* env, jobject /*thiz*/, jstring jPath) {
+    const std::string path = jstring_to_std(env, jPath);
+    memset(g_crashFilePath, 0, sizeof(g_crashFilePath));
+    strncpy(g_crashFilePath, path.c_str(), sizeof(g_crashFilePath) - 1);
 }
 
 // ---------------------------------------------------------------------------

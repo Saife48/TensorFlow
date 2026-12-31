@@ -9,10 +9,10 @@ val openclHeaders = rootProject.file("third_party/opencl/headers")
 val openclLib = rootProject.file("third_party/opencl/lib/libOpenCL.so")
 val vulkanHeaders = rootProject.file("third_party/vulkan/headers/include")
 
-// Sequential semantic versioning: 1.0.0 -> 1.1.0 -> 1.1.1 ... The APK filename and
+// Sequential semantic versioning: 1.0.0 -> 1.1.0 -> 1.1.1 -> 1.1.2 ... The APK filename and
 // the internal versionName/versionCode are kept in sync from these values.
-val appVersion = "1.1.1"
-val appVersionCode = 3
+val appVersion = "1.1.2"
+val appVersionCode = 4
 
 android {
     namespace = "com.saife48.tensordiff"
@@ -128,7 +128,7 @@ android {
         }
     }
 
-    // Keep the APK filename synchronized with the version: TensorFlow-v1.1.1.apk
+    // Keep the APK filename synchronized with the version: TensorFlow-v1.1.2.apk
     applicationVariants.all {
         outputs.all {
             (this as? com.android.build.gradle.internal.api.BaseVariantOutputImpl)?.let {
