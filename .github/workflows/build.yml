@@ -25,22 +25,33 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Install glslc (used at configure time by sd.cpp Vulkan shaders)
+      # ubuntu-latest runners ship the Android SDK with cmdline-tools
+      # preinstalled. android-actions/setup-android@v3 is deliberately NOT used:
+      # it runs a full `sdkmanager --update` that fails on the removed
+      # 'tools' package ("Failed to find package 'tools'").
+      - name: Install Android NDK, CMake, platforms and glslc
         run: |
-          sudo apt-get update
-          sudo apt-get install -y glslc
-
-      - name: Install Android NDK, CMake and platforms
-        run: |
-          sdkmanager --install \
+          set -e
+          export ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          SDKMGR="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMGR" ]; then
+            SDKMGR="$(ls -d "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | sort -V | tail -1)"
+          fi
+          if [ -z "$SDKMGR" ] || [ ! -x "$SDKMGR" ]; then
+            echo "sdkmanager not found under \$ANDROID_HOME=$ANDROID_HOME" >&2
+            exit 1
+          fi
+          echo "Using sdkmanager: $SDKMGR"
+          yes | "$SDKMGR" --install \
             "platforms;android-35" \
             "build-tools;35.0.0" \
             "platform-tools" \
             "cmake;3.22.1" \
-            "ndk;27.2.12479018"
+            "ndk;27.2.12479018" > /dev/null
+          # glslc is needed at CMake configure time to probe Vulkan shader
+          # extensions for sd.cpp's Vulkan kernels.
+          sudo apt-get update
+          sudo apt-get install -y glslc
 
       - name: Fetch stable-diffusion.cpp and OpenCL stub
         run: bash scripts/fetch_sd.sh
