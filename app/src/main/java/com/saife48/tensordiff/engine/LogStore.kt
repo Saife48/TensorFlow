@@ -186,33 +186,37 @@ object LogStore {
 
     private fun persistCrashLine(entry: LogEntry) {
         val app = appContext ?: return
-        try {
-            ensureDir(app)
-            val f = File(app.filesDir, CRASH_FILE)
-            // Keep a small crash file: last error line + context.
-            val existing = if (f.exists()) f.readText() else ""
-            val block = entry.format()
-            val combined = (existing + "\n" + block).trim()
-            // cap to ~16KB
-            val capped = if (combined.length > 16000) combined.takeLast(16000) else combined
-            f.writeText(capped)
-            lastCrashText = capped
-        } catch (_: Throwable) {
+        synchronized(lock) {
+            try {
+                ensureDir(app)
+                val f = File(app.filesDir, CRASH_FILE)
+                // Keep a small crash file: last error line + context.
+                val existing = if (f.exists()) f.readText() else ""
+                val block = entry.format()
+                val combined = (existing + "\n" + block).trim()
+                // cap to ~16KB
+                val capped = if (combined.length > 16000) combined.takeLast(16000) else combined
+                f.writeText(capped)
+                lastCrashText = capped
+            } catch (_: Throwable) {
+            }
         }
     }
 
     private fun appendRolling(entry: LogEntry) {
         val app = appContext ?: return
-        try {
-            ensureDir(app)
-            val f = File(app.filesDir, LOG_FILE)
-            // Simple rolling: if too big, trim to tail.
-            if (f.exists() && f.length() > 256_000) {
-                val tail = f.readText().takeLast(96_000)
-                f.writeText(tail)
+        synchronized(lock) {
+            try {
+                ensureDir(app)
+                val f = File(app.filesDir, LOG_FILE)
+                // Simple rolling: if too big, trim to tail.
+                if (f.exists() && f.length() > 256_000) {
+                    val tail = f.readText().takeLast(96_000)
+                    f.writeText(tail)
+                }
+                f.appendText(entry.format() + "\n")
+            } catch (_: Throwable) {
             }
-            f.appendText(entry.format() + "\n")
-        } catch (_: Throwable) {
         }
     }
 
