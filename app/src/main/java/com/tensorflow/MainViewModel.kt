@@ -14,6 +14,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.tensorflow.engine.Backend
 import com.tensorflow.engine.EngineState
+import com.tensorflow.engine.EngineStatus
 import com.tensorflow.engine.GenEngine
 import com.tensorflow.engine.GenMode
 import com.tensorflow.engine.GenParams
@@ -123,7 +124,15 @@ data class RuntimeState(
     val resultImage: Bitmap? = null,
     val resultW: Int = 0,
     val resultH: Int = 0,
-    val savedUri: String? = null
+    val savedUri: String? = null,
+    /** Non-null while the user must confirm loading a model that may not fit in RAM. */
+    val pendingLoadWarning: LoadWarning? = null
+)
+
+/** RAM-fit warning shown before a risky model load. */
+data class LoadWarning(
+    val estimatedBytes: Long,
+    val availBytes: Long
 )
 
 class MainViewModel(app: Application) : AndroidViewModel(app) {
@@ -140,6 +149,23 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     var setupCompleted by mutableStateOf(Prefs.getBoolean(app, Prefs.SETUP_COMPLETED, false))
         private set
+
+    /** Shared engine lifecycle state; every screen reads this. */
+    var engineStatus by mutableStateOf(GenEngine.status.value)
+        private set
+
+    /** Key of the weights currently resident in the engine, or null when unloaded. */
+    var engineLoadedKey by mutableStateOf(GenEngine.loadedKey())
+        private set
+
+    /**
+     * True when model, VAE, backend, flash attention or weight type changed
+     * after the current load. Generation is blocked until the user reloads.
+     */
+    val engineStale: Boolean
+        get() = engineStatus == EngineStatus.READY &&
+            engineLoadedKey != null &&
+            engineLoadedKey != currentLoadParams().key
 
     private fun setStatus(text: String) {
         runtime = runtime.copy(status = text)
@@ -199,13 +225,25 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             )
         }
 
+        // Mirror the shared engine lifecycle (Unloaded/Loading/Ready/Generating/Error).
+        viewModelScope.launch {
+            GenEngine.status.collect { st ->
+                engineStatus = st
+                engineLoadedKey = GenEngine.loadedKey()
+                val busyNow = st == EngineStatus.LOADING || st == EngineStatus.GENERATING
+                if (runtime.busy != busyNow) runtime = runtime.copy(busy = busyNow)
+            }
+        }
+
         // Mirror engine progress into runtime state while a run is active.
         viewModelScope.launch {
             GenEngine.progress.collect { p ->
                 if (runtime.busy) {
                     runtime = runtime.copy(
                         progress = p.fraction,
-                        status = if (p.stage.isNotBlank() && p.total > 0) {
+                        status = if (p.stage == "loading" && p.total > 0) {
+                            "Loading weights ${ImageUtils.formatBytes(p.completed)} / ${ImageUtils.formatBytes(p.total)}"
+                        } else if (p.stage.isNotBlank() && p.total > 0) {
                             "${p.stage} ${p.completed}/${p.total}"
                         } else if (p.stage.isNotBlank()) {
                             p.stage
@@ -245,13 +283,21 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private suspend fun handleDone(s: EngineState.Done) {
         val res = s.result
         if (res == null) {
-            if (s.op == GenEngine.OP_LOAD) {
-                LogStore.i("engine", "Model loaded successfully")
-                runtime = runtime.copy(
-                    busy = false, progress = 1f, status = "Model loaded · ready to generate"
-                )
-            } else {
-                runtime = runtime.copy(busy = false, progress = null, status = "Done")
+            when (s.op) {
+                GenEngine.OP_LOAD -> {
+                    LogStore.i("engine", "Model loaded successfully (weights resident)")
+                    runtime = runtime.copy(
+                        busy = false, progress = 1f, status = "Model loaded · ready to generate"
+                    )
+                }
+                GenEngine.OP_UNLOAD -> {
+                    LogStore.i("engine", "Model unloaded; native memory freed")
+                    runtime = runtime.copy(
+                        busy = false, progress = null, status = "Model unloaded · memory freed",
+                        resultImage = null
+                    )
+                }
+                else -> runtime = runtime.copy(busy = false, progress = null, status = "Done")
             }
             return
         }
@@ -320,8 +366,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun selectBackend(backend: Backend) {
         if (runtime.busy || backend == state.backend) return
         state = state.copy(backend = backend)
-        setStatus("Backend: ${backend.label}")
-        GenEngine.invalidateContext()
+        // The loaded context is NOT touched here; the UI shows "Reload to apply"
+        // and the user reloads explicitly.
+        setStatus("Backend: ${backend.label}" + if (engineStatus == EngineStatus.READY) " · Reload to apply" else "")
     }
 
     // -------------------------------------------------------------------------
@@ -428,7 +475,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
         state = next
         state = state.copy(hasModelProfile = ModelProfileStore.load(app, path) != null)
-        GenEngine.invalidateContext()
+        // No silent context invalidation: if a different model is loaded, the
+        // engine reports stale and the user must tap Load again.
     }
 
     fun saveModelProfile() {
@@ -600,8 +648,45 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         setStatus("Cancelling…")
     }
 
-    /** Explicitly loads the selected model into the native engine (no image generated). */
-    fun loadModel() {
+    /**
+     * LoadParams for the currently selected configuration. Used both for an
+     * explicit load and to detect "Reload to apply" staleness.
+     */
+    private fun currentLoadParams(): com.tensorflow.engine.LoadParams {
+        val s = state
+        return com.tensorflow.engine.LoadParams(
+            modelPath = s.modelPath,
+            vaePath = s.vaePath,
+            backend = s.backend.resolve(s.devicesText),
+            diffusionModelPath = s.diffusionModelPath,
+            clipLPath = s.clipLPath,
+            clipGPath = s.clipGPath,
+            t5xxlPath = s.t5xxlPath,
+            flashAttn = s.flashAttn
+        )
+    }
+
+    /** Sum of the on-disk sizes of all selected model component files. */
+    private fun estimateWeightBytes(s: AppState): Long =
+        listOf(s.modelPath, s.diffusionModelPath, s.clipLPath, s.clipGPath, s.t5xxlPath, s.vaePath)
+            .filter { it.isNotBlank() }
+            .sumOf { p -> try { File(p).length() } catch (_: Throwable) { 0L } }
+
+    private fun availRamBytes(): Long = try {
+        val am = app.getSystemService(android.content.Context.ACTIVITY_SERVICE)
+            as android.app.ActivityManager
+        val mi = android.app.ActivityManager.MemoryInfo()
+        am.getMemoryInfo(mi)
+        mi.availMem
+    } catch (_: Throwable) {
+        0L
+    }
+
+    /**
+     * Entry point for the Load button. Checks the model is likely to fit in
+     * free RAM first; if not, asks for confirmation before touching the engine.
+     */
+    fun requestLoad() {
         val s = state
         if (runtime.busy || GenEngine.isRunning) return
         val hasMain = s.modelPath.isNotBlank() && File(s.modelPath).exists()
@@ -610,38 +695,77 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             setError("Select a model file first, or set a diffusion model path")
             return
         }
-        runtime = runtime.copy(busy = true, error = null, progress = null, status = "Loading model…")
-        val device = s.backend.resolve(s.devicesText)
+        val estimated = estimateWeightBytes(s)
+        val avail = availRamBytes()
+        if (estimated > 0 && avail > 0 && estimated > avail * 9 / 10) {
+            runtime = runtime.copy(pendingLoadWarning = LoadWarning(estimated, avail))
+            return
+        }
+        loadModelConfirmed()
+    }
+
+    fun confirmLoad() {
+        runtime = runtime.copy(pendingLoadWarning = null)
+        loadModelConfirmed()
+    }
+
+    fun dismissLoadWarning() {
+        runtime = runtime.copy(pendingLoadWarning = null)
+    }
+
+    /**
+     * Explicitly loads the selected model into the native engine: creates the
+     * context and reads all weights (no image generated).
+     */
+    private fun loadModelConfirmed() {
+        val s = state
+        if (runtime.busy || GenEngine.isRunning) return
+        runtime = runtime.copy(
+            busy = true, error = null, progress = null,
+            savedUri = null, status = "Loading model…"
+        )
+        val p = currentLoadParams()
         LogStore.i(
             "engine",
-            "Load start model='${s.modelPath}' diffusion='${s.diffusionModelPath}' " +
-                "clip_l='${s.clipLPath}' clip_g='${s.clipGPath}' t5xxl='${s.t5xxlPath}' " +
-                "vae='${s.vaePath}' backend='$device' flash=${s.flashAttn}"
+            "Load start model='${p.modelPath}' diffusion='${p.diffusionModelPath}' " +
+                "clip_l='${p.clipLPath}' clip_g='${p.clipGPath}' t5xxl='${p.t5xxlPath}' " +
+                "vae='${p.vaePath}' wtype='${p.wtype}' backend='${p.backend}' flash=${p.flashAttn} " +
+                "files≈${ImageUtils.formatBytes(estimateWeightBytes(s))}"
         )
-        GenEngine.loadModel(
-            app,
-            com.tensorflow.engine.LoadParams(
-                modelPath = s.modelPath,
-                vaePath = s.vaePath,
-                backend = device,
-                diffusionModelPath = s.diffusionModelPath,
-                clipLPath = s.clipLPath,
-                clipGPath = s.clipGPath,
-                t5xxlPath = s.t5xxlPath,
-                flashAttn = s.flashAttn
-            ),
-            s.backgroundGeneration
-        )
+        GenEngine.loadModel(app, p, s.backgroundGeneration)
+    }
+
+    /** Frees the loaded weights. Refused while a load or generation is running. */
+    fun unloadModel() {
+        if (runtime.busy) {
+            setError("Cannot unload while the engine is busy — cancel the run first")
+            return
+        }
+        if (!GenEngine.unload()) {
+            setError("Nothing to unload")
+            return
+        }
+        runtime = runtime.copy(busy = false, progress = null, status = "Unloading model…")
     }
 
     fun generate() {
         val s = state
         if (runtime.busy || GenEngine.isRunning) return
-        val hasMain = s.modelPath.isNotBlank() && File(s.modelPath).exists()
-        val hasDiff = s.diffusionModelPath.isNotBlank() && File(s.diffusionModelPath).exists()
-        if (!hasMain && !hasDiff) {
-            setError("Select a model file, or set a diffusion model path for split-component models")
-            return
+        // Generation never loads weights; it requires a READY, matching context.
+        when {
+            engineStatus == EngineStatus.UNLOADED -> {
+                setError("No model loaded — tap Load model first")
+                return
+            }
+            engineStatus == EngineStatus.LOADING -> return
+            engineStatus == EngineStatus.ERROR -> {
+                setError("The last load failed — tap Load model to retry")
+                return
+            }
+            engineStale -> {
+                setError("Model, VAE or backend changed since loading — tap Load model to apply")
+                return
+            }
         }
         if (s.genMode != GenMode.TXT2IMG && s.initRgb == null) {
             setError("Pick an initial image for ${s.genMode.label} mode, or switch to Text to image")
@@ -656,7 +780,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         state = state.copy(seed = seed)
         runtime = runtime.copy(
             busy = true, error = null, progress = null, savedUri = null,
-            status = "Loading model / preparing"
+            status = "Preparing"
         )
 
         val snapshot = state
@@ -668,7 +792,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val params = currentParams().copy(width = w, height = h, seed = seed)
         lastRunParams = params
         lastRunWasUpscale = false
-        LogStore.i("engine", "Generate start mode=${params.initImageUsed}/${params.maskUsed} model='${params.modelPath}' diffusion='${params.diffusionModelPath}' vae='${params.vaePath}' backend='${params.backend}' ${params.width}x${params.height} steps=${params.steps} cfg=${params.cfg} sampler=${params.sampler} sched=${params.scheduler} seed=${params.seed} flash=${params.flashAttn} loras=${params.loras.size}")
+        LogStore.i("engine", "Generate start mode=${params.initImageUsed}/${params.maskUsed} model='${params.modelPath}' diffusion='${params.diffusionModelPath}' vae='${params.vaePath}' backend='${params.backend}' ${params.width}x${params.height} steps=${params.steps} cfg=${params.cfg} sampler=${params.sampler} sched=${params.scheduler} seed=${params.seed} flash=${params.flashAttn} loras=${params.loras.size} (weights pre-loaded)")
 
         val request = com.tensorflow.engine.GenerateRequest(
             params = params,
@@ -880,6 +1004,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val ver = try { app.packageManager.getPackageInfo(app.packageName,0).versionName ?: "?" } catch (_:Throwable) { "?" }
         return buildString {
             appendLine("app_version=$ver")
+            appendLine("engine_status=${engineStatus.name} loaded=${engineLoadedKey != null} stale=$engineStale")
             appendLine("engine_version=${s.engineVersion}")
             appendLine("backend=${s.backend.label} (resolved=${s.backend.resolve(s.devicesText)})")
             appendLine("model=${s.modelPath}")

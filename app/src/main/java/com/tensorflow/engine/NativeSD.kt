@@ -29,8 +29,11 @@ object NativeSD {
 
     /**
      * Creates a generation context. `backend` is a backend assignment string such as
-     * "cpu", "Vulkan0" or "OpenCL0" (see [listDevices]). Model weights are loaded
-     * lazily on the first generation.
+     * "cpu", "Vulkan0" or "OpenCL0" (see [listDevices]). Creating a context only
+     * stores the configuration — call [nativePreload] to read the weights.
+     *
+     * `wtype` optionally overrides the weight type at load time (in-memory
+     * conversion, e.g. "q8_0"/"q4_0"); empty keeps the file's stored types.
      *
      * For split-component models (e.g. SDXL/Flux GGUF UNet + separate text encoders),
      * pass the component paths via [diffusionModelPath]/[clipLPath]/[clipGPath]/[t5xxlPath]
@@ -44,10 +47,14 @@ object NativeSD {
         clipLPath: String,
         clipGPath: String,
         t5xxlPath: String,
+        wtype: String,
         threads: Int,
         flashAttn: Boolean,
         listener: ProgressListener?
     ): Long
+
+    /** Reads the configured model weights into the context without sampling. */
+    external fun nativePreload(handle: Long)
 
     external fun nativeDestroyContext(handle: Long)
     external fun nativeCancel(handle: Long)

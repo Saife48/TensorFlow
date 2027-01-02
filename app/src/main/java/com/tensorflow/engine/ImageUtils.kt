@@ -13,6 +13,14 @@ import java.io.File
 
 object ImageUtils {
 
+    /** Human-readable byte size, e.g. "1.4 GB" or "230 MB". */
+    fun formatBytes(bytes: Long): String = when {
+        bytes <= 0L -> "0 MB"
+        bytes < 1_000_000L -> "%.0f KB".format(bytes / 1_000.0)
+        bytes < 1_000_000_000L -> "%.0f MB".format(bytes / 1_000_000.0)
+        else -> "%.1f GB".format(bytes / 1_000_000_000.0)
+    }
+
     /** Converts an ARGB bitmap to packed RGB (interleaved RGB24 U8, row stride width * 3),
      *  the byte layout sd.cpp uses for its U8 [3, W, H] image tensors. */
     fun bitmapToRgb(bitmap: Bitmap): ByteArray {

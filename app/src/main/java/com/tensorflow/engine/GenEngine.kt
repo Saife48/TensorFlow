@@ -24,6 +24,27 @@ data class EngineProgress(
     val fraction: Float? get() = if (total > 0) (completed.toFloat() / total.toFloat()) else null
 }
 
+/**
+ * Shared lifecycle state of the app-level engine. Every screen reads this so
+ * the model state is always presented consistently.
+ */
+enum class EngineStatus {
+    /** No context; nothing in memory. */
+    UNLOADED,
+
+    /** A context exists and weights are being read right now. */
+    LOADING,
+
+    /** Weights are resident; generation can start immediately. */
+    READY,
+
+    /** A generation is running. */
+    GENERATING,
+
+    /** The last load failed; no usable context. Reload required. */
+    ERROR
+}
+
 /** Everything a single generation run needs, captured up front. */
 data class GenerateRequest(
     val params: GenParams,
@@ -36,7 +57,11 @@ data class GenerateRequest(
     val loraMults: FloatArray
 )
 
-/** Paths/options needed to explicitly load a model context before generating. */
+/**
+ * Paths/options that define which weights the context reads. Changing any of
+ * these after a load requires an explicit reload; generation never applies a
+ * new configuration silently.
+ */
 data class LoadParams(
     val modelPath: String,
     val vaePath: String,
@@ -45,22 +70,34 @@ data class LoadParams(
     val clipLPath: String,
     val clipGPath: String,
     val t5xxlPath: String,
+    val wtype: String = "",
     val flashAttn: Boolean
-)
+) {
+    /** Identity of the loaded weights; two equal keys share one loaded model. */
+    val key: String
+        get() = "$modelPath|$vaePath|$backend|$diffusionModelPath|$clipLPath|$clipGPath|$t5xxlPath|$wtype|$flashAttn"
+}
 
 /**
- * Singleton engine owning the native stable-diffusion.cpp context.
+ * App-level engine owning the native stable-diffusion.cpp context.
  *
- * Generation and upscaling always run on a single dedicated worker thread so
- * the UI and the foreground service can observe progress via StateFlows. If
- * a run is active when the app is backgrounded or the screen locks, the
- * foreground service (started via [startRequested]) keeps the process alive
- * and holds a partial wake lock until the run finishes.
+ * Load, generate and unload are separate operations, all funneled through one
+ * dedicated worker thread so they never overlap:
+ *  - [loadModel] creates the context AND reads the weights (sd_ctx_preload_models);
+ *    only after it succeeds does the engine report [EngineStatus.READY].
+ *  - [generate] requires a READY context for the exact current configuration;
+ *    it never loads, reloads or recreates anything.
+ *  - [unload] frees the context and the weights.
+ *
+ * The UI observes [status] (lifecycle), [state] (operation results) and
+ * [progress] (per-step/loading bytes). If a run is active when the app is
+ * backgrounded, the foreground service keeps the process alive.
  */
 object GenEngine {
     const val OP_GENERATE = "generate"
     const val OP_UPSCALE = "upscale"
     const val OP_LOAD = "load"
+    const val OP_UNLOAD = "unload"
 
     private val executor: ExecutorService = Executors.newSingleThreadExecutor()
 
@@ -70,6 +107,9 @@ object GenEngine {
     private val _progress = MutableStateFlow(EngineProgress())
     val progress: StateFlow<EngineProgress> = _progress
 
+    private val _status = MutableStateFlow(EngineStatus.UNLOADED)
+    val status: StateFlow<EngineStatus> = _status
+
     val progressListener = object : ProgressListener {
         override fun onProgress(stage: String, completed: Long, total: Long) {
             _progress.value = EngineProgress(stage, completed, total)
@@ -77,109 +117,94 @@ object GenEngine {
     }
 
     private var ctxHandle: Long = 0L
-    private var ctxKey = ""
+    private var loadedKey: String = ""
 
-    val isRunning: Boolean get() = _state.value is EngineState.Running
+    val isRunning: Boolean get() = _status.value == EngineStatus.GENERATING
 
-    /** Cached model context, created on first use. Runs on the worker thread only. */
-    fun ensureContext(
-        modelPath: String,
-        vaePath: String,
-        backend: String,
-        diffusionModelPath: String = "",
-        clipLPath: String = "",
-        clipGPath: String = "",
-        t5xxlPath: String = "",
-        flashAttn: Boolean = false
-    ): Long {
-        val key = "$modelPath|$vaePath|$backend|$diffusionModelPath|$clipLPath|$clipGPath|$t5xxlPath|$flashAttn"
-        if (ctxHandle != 0L && ctxKey == key) return ctxHandle
-        closeContext()
-        ctxHandle = NativeSD.nativeCreateContext(
-            modelPath, vaePath, backend,
-            diffusionModelPath, clipLPath, clipGPath, t5xxlPath,
-            Runtime.getRuntime().availableProcessors().coerceIn(2, 8),
-            flashAttn,
-            progressListener
-        )
-        ctxKey = key
-        return ctxHandle
-    }
+    /** Key of the currently loaded weights, or null when nothing is loaded. */
+    fun loadedKey(): String? = ctxHandle.takeIf { it != 0L }?.let { loadedKey }
 
-    fun closeContext() {
-        if (ctxHandle != 0L) {
-            try {
-                NativeSD.nativeDestroyContext(ctxHandle)
-            } catch (_: Throwable) {
-            }
-            ctxHandle = 0L
-            ctxKey = ""
-        }
-    }
-
-    fun invalidateContext() = closeContext()
-
-    fun cancel() {
-        if (ctxHandle != 0L) {
-            try {
-                NativeSD.nativeCancel(ctxHandle)
-            } catch (_: Throwable) {
-            }
-        }
-    }
-
-    /** Explicitly loads (and caches) the native model context on the worker thread. */
+    /**
+     * Loads a model: creates a fresh context and reads all configured weights.
+     * Any previously loaded weights are freed first. On failure the context is
+     * released and the status becomes [EngineStatus.ERROR].
+     */
     fun loadModel(context: Context, p: LoadParams, startService: Boolean): Boolean {
-        if (isRunning) return false
+        if (_status.value == EngineStatus.LOADING || _status.value == EngineStatus.GENERATING) return false
         _progress.value = EngineProgress("loading", 0, 0)
+        _status.value = EngineStatus.LOADING
         _state.value = EngineState.Running(OP_LOAD, "Loading model")
         if (startService) startForegroundService(context)
         executor.execute {
-            val result: Result<GenResult?> = try {
-                ensureContext(
+            try {
+                closeContextQuiet()
+                val handle = NativeSD.nativeCreateContext(
                     p.modelPath, p.vaePath, p.backend,
                     p.diffusionModelPath, p.clipLPath, p.clipGPath, p.t5xxlPath,
-                    p.flashAttn
+                    p.wtype,
+                    Runtime.getRuntime().availableProcessors().coerceIn(2, 8),
+                    p.flashAttn,
+                    progressListener
                 )
-                Result.success(null)
+                if (handle == 0L) throw IllegalStateException("Context creation failed")
+                ctxHandle = handle
+                loadedKey = p.key
+                NativeSD.nativePreload(handle)
+                _status.value = EngineStatus.READY
+                _state.value = EngineState.Done(OP_LOAD, null)
             } catch (t: Throwable) {
-                Result.failure(t)
+                closeContextQuiet()
+                _status.value = EngineStatus.ERROR
+                _state.value = EngineState.Failed(OP_LOAD, t.message ?: "Model load failed")
             }
-            publishResult(OP_LOAD, result)
         }
         return true
     }
 
     /**
-     * Starts a generation. Returns false if the engine is already busy.
-     * The completion is delivered through [state]; observe it instead of
-     * waiting on this call.
+     * Starts a generation against the loaded context. Returns false without
+     * side effects when the engine is busy or no model matching [req]'s
+     * configuration is loaded — generation never loads or reloads weights.
      */
     fun generate(context: Context, req: GenerateRequest, startService: Boolean): Boolean {
-        if (isRunning) return false
-        _progress.value = EngineProgress("loading", 0, 0)
+        val st = _status.value
+        if (st == EngineStatus.LOADING || st == EngineStatus.GENERATING) return false
+        if (ctxHandle == 0L || loadedKey != req.params.contextKey()) return false
+        _progress.value = EngineProgress("sampling", 0, 0)
+        _status.value = EngineStatus.GENERATING
         _state.value = EngineState.Running(OP_GENERATE, "Generating")
         if (startService) startForegroundService(context)
         executor.execute {
-            val result: Result<GenResult> = try {
+            try {
                 val p = req.params
-                val handle = ensureContext(
-                    p.modelPath, p.vaePath, p.backend,
-                    p.diffusionModelPath, p.clipLPath, p.clipGPath, p.t5xxlPath,
-                    p.flashAttn
+                val result = NativeSD.nativeGenerate(
+                    ctxHandle, p.prompt, p.negative, p.width, p.height, p.steps, p.cfg,
+                    req.seed, p.sampler, p.scheduler, p.strength,
+                    req.initRgb, req.initW, req.initH, req.maskRgb,
+                    req.loraPaths, req.loraMults
                 )
-                Result.success(
-                    NativeSD.nativeGenerate(
-                        handle, p.prompt, p.negative, p.width, p.height, p.steps, p.cfg,
-                        req.seed, p.sampler, p.scheduler, p.strength,
-                        req.initRgb, req.initW, req.initH, req.maskRgb,
-                        req.loraPaths, req.loraMults
-                    )
-                )
+                // Weights stay resident after a finished run.
+                _status.value = EngineStatus.READY
+                _state.value = EngineState.Done(OP_GENERATE, result)
             } catch (t: Throwable) {
-                Result.failure(t)
+                _status.value = EngineStatus.READY
+                _state.value = EngineState.Failed(OP_GENERATE, t.message ?: "Generation failed")
             }
-            publishResult(OP_GENERATE, result)
+        }
+        return true
+    }
+
+    /**
+     * Frees the loaded context and weights. Refused while a load or generation
+     * is in flight (cancel the run first).
+     */
+    fun unload(): Boolean {
+        val st = _status.value
+        if (st == EngineStatus.LOADING || st == EngineStatus.GENERATING) return false
+        executor.execute {
+            closeContextQuiet()
+            _status.value = EngineStatus.UNLOADED
+            _state.value = EngineState.Done(OP_UNLOAD, null)
         }
         return true
     }
@@ -195,7 +220,7 @@ object GenEngine {
         h: Int,
         startService: Boolean
     ): Boolean {
-        if (isRunning) return false
+        if (_status.value == EngineStatus.LOADING || _status.value == EngineStatus.GENERATING) return false
         _progress.value = EngineProgress("loading", 0, 0)
         _state.value = EngineState.Running(OP_UPSCALE, "Upscaling")
         if (startService) startForegroundService(context)
@@ -216,6 +241,15 @@ object GenEngine {
         return true
     }
 
+    fun cancel() {
+        if (ctxHandle != 0L) {
+            try {
+                NativeSD.nativeCancel(ctxHandle)
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
     private fun publishResult(op: String, result: Result<GenResult?>) {
         _state.value = result.fold(
             onSuccess = { EngineState.Done(op, it) },
@@ -231,6 +265,23 @@ object GenEngine {
         if (_state.value !is EngineState.Running) {
             _state.value = EngineState.Idle
         }
+    }
+
+    private fun closeContextQuiet() {
+        if (ctxHandle != 0L) {
+            try {
+                NativeSD.nativeDestroyContext(ctxHandle)
+            } catch (_: Throwable) {
+            }
+            ctxHandle = 0L
+            loadedKey = ""
+        }
+    }
+
+    /** App shutdown: frees the native context and weights. */
+    fun closeContext() {
+        closeContextQuiet()
+        _status.value = EngineStatus.UNLOADED
     }
 
     private fun startForegroundService(context: Context) {

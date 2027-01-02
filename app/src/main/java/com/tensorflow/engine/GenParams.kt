@@ -58,6 +58,13 @@ data class GenParams(
     val upscalerModel: String = "",
     val timeMs: Long = 0
 ) {
+    /**
+     * Identity of the weights this parameter set needs. Must match
+     * [LoadParams.key] for generation to run against a loaded context.
+     */
+    fun contextKey(wtype: String = ""): String =
+        "$modelPath|$vaePath|$backend|$diffusionModelPath|$clipLPath|$clipGPath|$t5xxlPath|$wtype|$flashAttn"
+
     fun toJson(): JSONObject = JSONObject().apply {
         put("modelPath", modelPath)
         put("vaePath", vaePath)

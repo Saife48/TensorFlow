@@ -51,6 +51,7 @@ import com.tensorflow.MainViewModel
 import com.tensorflow.engine.Backend
 import com.tensorflow.engine.CapabilityCheck
 import com.tensorflow.engine.CapabilityReport
+import com.tensorflow.engine.EngineStatus
 import com.tensorflow.engine.GenMode
 import com.tensorflow.engine.LoraSelection
 import com.tensorflow.engine.MemorySnapshot
@@ -396,12 +397,30 @@ private fun ModelSection(
         Spacer(Modifier.height(4.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(
-                onClick = { vm.loadModel() },
+                onClick = { vm.requestLoad() },
                 enabled = !r.busy && (s.modelPath.isNotBlank() || s.diffusionModelPath.isNotBlank()),
                 modifier = Modifier.weight(1f)
-            ) { Text(if (r.busy) "Loading…" else "Load model") }
-            OutlinedButton(onClick = { vm.cancel() }, enabled = r.busy) { Text("Cancel") }
+            ) { Text(if (r.busy && vm.engineStatus == EngineStatus.LOADING) "Loading…" else "Load model") }
+            if (vm.engineStatus == EngineStatus.READY && vm.engineStale) {
+                OutlinedButton(onClick = { vm.requestLoad() }, enabled = !r.busy) { Text("Reload") }
+            }
+            if (!r.busy && (vm.engineStatus == EngineStatus.READY || vm.engineStatus == EngineStatus.ERROR)) {
+                OutlinedButton(onClick = { vm.unloadModel() }) { Text("Unload") }
+            }
         }
+        Spacer(Modifier.height(4.dp))
+        Text(
+            when (vm.engineStatus) {
+                EngineStatus.UNLOADED -> "Engine: unloaded"
+                EngineStatus.LOADING -> "Engine: loading weights…"
+                EngineStatus.READY -> if (vm.engineStale) "Engine: loaded — settings changed, reload to apply"
+                else "Engine: ready"
+                EngineStatus.GENERATING -> "Engine: generating"
+                EngineStatus.ERROR -> "Engine: load failed"
+            },
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
         Spacer(Modifier.height(4.dp))
         FileList(files = modelFiles, selected = s.modelPath, onSelect = { p -> vm.selectModel(p) })
         OutlinedTextField(
@@ -460,17 +479,30 @@ private fun GenerateSection(
     requestNotifications: () -> Unit
 ) {
     SectionCard("Generate", collapsible = false) {
+        val engineStatus = vm.engineStatus
+        val stale = vm.engineStale
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Button(
                 onClick = { vm.generate() },
-                enabled = !busy && hasModel,
+                enabled = !busy && engineStatus == EngineStatus.READY && !stale,
                 modifier = Modifier.weight(1f)
-            ) { Text(if (busy) "Generating…" else "Generate") }
-            if (busy) {
+            ) {
+                Text(
+                    when {
+                        busy && engineStatus == EngineStatus.LOADING -> "Loading…"
+                        busy -> "Generating…"
+                        else -> "Generate"
+                    }
+                )
+            }
+            if (busy && engineStatus == EngineStatus.GENERATING) {
                 OutlinedButton(onClick = { vm.cancel() }) { Text("Cancel") }
+            }
+            if (!busy && (engineStatus == EngineStatus.READY || engineStatus == EngineStatus.ERROR)) {
+                OutlinedButton(onClick = { vm.unloadModel() }) { Text("Unload") }
             }
             IconButton(onClick = { vm.setFeature(Prefs.SHOW_PREVIEW, !showPreview) }) {
                 Icon(
@@ -481,8 +513,51 @@ private fun GenerateSection(
                 )
             }
         }
-        if (busy) {
-            Spacer(Modifier.height(6.dp))
+        // Shared engine state line — every screen shows the same lifecycle.
+        when {
+            engineStatus == EngineStatus.LOADING -> {
+                Spacer(Modifier.height(6.dp))
+                if (progress != null && progress >= 0f) {
+                    LinearProgressIndicator(progress = { progress.coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
+                } else {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
+                if (status.isNotBlank()) {
+                    Text(status, style = MaterialTheme.typography.labelSmall)
+                }
+            }
+            stale -> {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "Model, VAE, backend or flash attention changed since loading.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.error
+                )
+                OutlinedButton(onClick = { vm.requestLoad() }) { Text("Reload to apply") }
+            }
+            engineStatus == EngineStatus.READY -> {
+                Spacer(Modifier.height(4.dp))
+                Text("Model ready · weights in memory", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            engineStatus == EngineStatus.UNLOADED && !busy -> {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    if (hasModel) "No model loaded — tap Load model below."
+                    else "Pick a model in Model or the Models tab, then tap Load model.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            engineStatus == EngineStatus.ERROR -> {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    error ?: "Model failed to load — tap Load model to retry.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.error
+                )
+            }
+        }
+        if (busy && engineStatus == EngineStatus.GENERATING) {
             if (progress != null && progress >= 0f) {
                 LinearProgressIndicator(progress = { progress.coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
             } else {
@@ -495,14 +570,14 @@ private fun GenerateSection(
                     color = MaterialTheme.colorScheme.error
                 )
             }
-        } else if (backgroundGeneration && !notificationsGranted) {
+        } else if (!busy && backgroundGeneration && !notificationsGranted) {
             TextButton(onClick = requestNotifications) { Text("Allow notifications for background progress") }
         }
-        if (status.isNotBlank()) {
+        if (status.isNotBlank() && engineStatus != EngineStatus.LOADING) {
             Spacer(Modifier.height(4.dp))
             Text(status, style = MaterialTheme.typography.labelSmall)
         }
-        if (error != null) {
+        if (error != null && engineStatus != EngineStatus.ERROR) {
             Spacer(Modifier.height(4.dp))
             Surface(
                 color = MaterialTheme.colorScheme.errorContainer,
@@ -514,10 +589,6 @@ private fun GenerateSection(
                     TextButton(onClick = { vm.dismissError() }) { Text("Dismiss") }
                 }
             }
-        }
-        if (!hasModel && !busy) {
-            Spacer(Modifier.height(4.dp))
-            Text("Pick a model in Model or the Models tab to enable generation.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }

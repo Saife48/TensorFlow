@@ -26,6 +26,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.tensorflow.MainViewModel
+import com.tensorflow.engine.EngineStatus
 import com.tensorflow.engine.Prefs
 import com.tensorflow.ui.FileList
 import com.tensorflow.ui.SectionCard
@@ -169,12 +170,27 @@ fun ModelsScreen(vm: MainViewModel, shell: AppShellState) {
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(
-                    onClick = { vm.loadModel() },
+                    onClick = { vm.requestLoad() },
                     enabled = !busy && (s.modelPath.isNotBlank() || s.diffusionModelPath.isNotBlank()),
                     modifier = Modifier.weight(1f)
-                ) { Text(if (busy) "Loading…" else "Load model") }
-                OutlinedButton(onClick = { vm.cancel() }, enabled = busy) { Text("Cancel") }
+                ) { Text(if (busy && vm.engineStatus == EngineStatus.LOADING) "Loading…" else "Load model") }
+                if (!busy && (vm.engineStatus == EngineStatus.READY || vm.engineStatus == EngineStatus.ERROR)) {
+                    OutlinedButton(onClick = { vm.unloadModel() }) { Text("Unload") }
+                }
             }
+            Spacer(Modifier.height(4.dp))
+            Text(
+                when (vm.engineStatus) {
+                    EngineStatus.UNLOADED -> "Engine: unloaded — weights load only when you tap Load model"
+                    EngineStatus.LOADING -> "Engine: loading weights…"
+                    EngineStatus.READY -> if (vm.engineStale) "Engine: loaded — settings changed, reload to apply"
+                    else "Engine: ready — weights in memory"
+                    EngineStatus.GENERATING -> "Engine: generating"
+                    EngineStatus.ERROR -> "Engine: last load failed"
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
             Spacer(Modifier.height(6.dp))
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(

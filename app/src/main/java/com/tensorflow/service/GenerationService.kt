@@ -58,14 +58,28 @@ class GenerationService : Service() {
                         // progress collector drives throttled notification updates
                     }
                     is EngineState.Done -> {
-                        if (Prefs.getBoolean(this@GenerationService, Prefs.NOTIFY_COMPLETION, true)) {
-                            showResultNotification("Generation complete", s.result?.let { "${it.width}×${it.height}" } ?: "Done")
+                        when (s.op) {
+                            GenEngine.OP_GENERATE, GenEngine.OP_UPSCALE -> {
+                                if (Prefs.getBoolean(this@GenerationService, Prefs.NOTIFY_COMPLETION, true)) {
+                                    showResultNotification("Generation complete", s.result?.let { "${it.width}×${it.height}" } ?: "Done")
+                                }
+                            }
+                            GenEngine.OP_LOAD -> {
+                                if (Prefs.getBoolean(this@GenerationService, Prefs.NOTIFY_COMPLETION, true)) {
+                                    showResultNotification("Model loaded", "Weights in memory · ready to generate")
+                                }
+                            }
+                            // Unload needs no notification.
                         }
                         stopSelf()
                     }
                     is EngineState.Failed -> {
                         if (Prefs.getBoolean(this@GenerationService, Prefs.NOTIFY_ERROR, true)) {
-                            showResultNotification("Generation failed", s.message.take(140))
+                            val title = when (s.op) {
+                                GenEngine.OP_LOAD -> "Model load failed"
+                                else -> "Generation failed"
+                            }
+                            showResultNotification(title, s.message.take(140))
                         }
                         stopSelf()
                     }

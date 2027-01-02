@@ -345,7 +345,7 @@ Java_com_tensorflow_engine_NativeSD_nativeCreateContext(
         JNIEnv* env, jobject /*thiz*/,
         jstring jModelPath, jstring jVaePath, jstring jBackend,
         jstring jDiffusionModelPath, jstring jClipLPath, jstring jClipGPath, jstring jT5xxlPath,
-        jint jThreads, jboolean jFlashAttn, jobject jListener) {
+        jstring jWtype, jint jThreads, jboolean jFlashAttn, jobject jListener) {
     const std::string model_path = jstring_to_std(env, jModelPath);
     const std::string vae_path = jstring_to_std(env, jVaePath);
     const std::string backend = jstring_to_std(env, jBackend);
@@ -353,6 +353,7 @@ Java_com_tensorflow_engine_NativeSD_nativeCreateContext(
     const std::string clip_l_path = jstring_to_std(env, jClipLPath);
     const std::string clip_g_path = jstring_to_std(env, jClipGPath);
     const std::string t5xxl_path = jstring_to_std(env, jT5xxlPath);
+    const std::string wtype = jstring_to_std(env, jWtype);
 
     sd_ctx_opt_t* opt = sd_ctx_opt_create();
     if (!opt) {
@@ -379,13 +380,18 @@ Java_com_tensorflow_engine_NativeSD_nativeCreateContext(
     if (ok && !vae_path.empty()) {
         ok = sd_opt_set_string(opt, "vae_path", vae_path.c_str()) == SD_STATUS_OK;
     }
+    // Optional runtime weight-type override (load-time in-memory conversion,
+    // e.g. "q8_0"/"q4_0"). Empty = keep the file's stored types.
+    if (ok && !wtype.empty()) {
+        ok = sd_opt_set_string(opt, "wtype", wtype.c_str()) == SD_STATUS_OK;
+    }
     if (ok) ok = sd_opt_set_string(opt, "backend", backend.c_str()) == SD_STATUS_OK;
     if (ok && jThreads > 0) ok = sd_opt_set_int(opt, "n_threads", jThreads) == SD_STATUS_OK;
     if (ok) ok = sd_opt_set_bool(opt, "flash_attn", jFlashAttn != 0) == SD_STATUS_OK;
 
-    LOGI("Creating context: model=%s diffusion=%s clip_l=%s clip_g=%s t5xxl=%s vae=%s backend=%s threads=%d flash_attn=%d",
+    LOGI("Creating context: model=%s diffusion=%s clip_l=%s clip_g=%s t5xxl=%s vae=%s wtype=%s backend=%s threads=%d flash_attn=%d",
          model_path.c_str(), diffusion_model_path.c_str(), clip_l_path.c_str(), clip_g_path.c_str(),
-         t5xxl_path.c_str(), vae_path.c_str(), backend.c_str(), (int) jThreads, (int) jFlashAttn);
+         t5xxl_path.c_str(), vae_path.c_str(), wtype.c_str(), backend.c_str(), (int) jThreads, (int) jFlashAttn);
     sd_ctx_t* ctx = nullptr;
     sd_status_t status = ok ? SD_STATUS_OK : SD_STATUS_INVALID_ARGUMENT;
     if (ok) {
@@ -406,10 +412,30 @@ Java_com_tensorflow_engine_NativeSD_nativeCreateContext(
         sd_progress_options_t popts = default_progress_options();
         sd_ctx_set_progress_callback(ctx, progress_cb, &handle->progress, &popts);
     }
-    LOGI("Context created: model=%s diffusion=%s clip_l=%s clip_g=%s t5xxl=%s vae=%s backend=%s threads=%d flash_attn=%d",
+    LOGI("Context created: model=%s diffusion=%s clip_l=%s clip_g=%s t5xxl=%s vae=%s wtype=%s backend=%s threads=%d flash_attn=%d",
          model_path.c_str(), diffusion_model_path.c_str(), clip_l_path.c_str(), clip_g_path.c_str(),
-         t5xxl_path.c_str(), vae_path.c_str(), backend.c_str(), (int) jThreads, (int) jFlashAttn);
+         t5xxl_path.c_str(), vae_path.c_str(), wtype.c_str(), backend.c_str(), (int) jThreads, (int) jFlashAttn);
     return reinterpret_cast<jlong>(handle);
+}
+
+// Reads the configured model weights into the context cache without sampling.
+// sd_ctx_create() only stores the configuration; without this call (or
+// eager_load), weights are read lazily at the first generation.
+extern "C" JNIEXPORT void JNICALL
+Java_com_tensorflow_engine_NativeSD_nativePreload(JNIEnv* env, jobject /*thiz*/, jlong jHandle) {
+    auto* handle = reinterpret_cast<SDContext*>(jHandle);
+    if (!handle || !handle->ctx) {
+        throw_runtime(env, "No model context to preload");
+        return;
+    }
+    LOGI("Preloading model weights (sd_ctx_preload_models)");
+    const sd_status_t status = sd_ctx_preload_models(handle->ctx);
+    if (status != SD_STATUS_OK) {
+        LOGE("sd_ctx_preload_models failed: %s", last_error());
+        throw_runtime(env, last_error());
+        return;
+    }
+    LOGI("Model weights loaded; context is ready for generation");
 }
 
 extern "C" JNIEXPORT void JNICALL
