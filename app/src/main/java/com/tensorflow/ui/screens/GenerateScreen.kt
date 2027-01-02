@@ -38,7 +38,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -689,7 +689,7 @@ private fun ImageSection(vm: MainViewModel, shell: AppShellState, state: com.ten
                     modifier = Modifier
                         .padding(2.dp)
                         .height(56.dp)
-                        .aspectRatio(state.initW.toFloat() / state.initH.toFloat().coerceAtLeast(1))
+                        .aspectRatio(state.initW.toFloat() / state.initH.toFloat().coerceAtLeast(1f))
                         .clickable(role = Role.Button, onClickLabel = "Remove initial image") { vm.clearInitImage() }
                 )
                 Spacer(Modifier.width(8.dp))

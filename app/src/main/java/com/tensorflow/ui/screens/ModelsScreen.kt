@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
@@ -114,7 +115,7 @@ fun ModelsScreen(vm: MainViewModel, shell: AppShellState) {
                 Text("Recent:", style = MaterialTheme.typography.labelSmall)
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = androidx.compose.foundation.horizontalScroll(androidx.compose.foundation.rememberScrollState())
+                    modifier = Modifier.horizontalScroll(rememberScrollState())
                 ) {
                     recents.take(6).forEach { p ->
                         OutlinedButton(onClick = {
