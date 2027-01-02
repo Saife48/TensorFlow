@@ -11,14 +11,15 @@ import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.Folder
-import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -26,6 +27,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -43,6 +46,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -59,12 +63,14 @@ import com.tensorflow.engine.Prefs
 import com.tensorflow.ui.navigation.AppRoute
 import com.tensorflow.ui.screens.AppShellState
 import com.tensorflow.ui.screens.GenerateScreen
-import com.tensorflow.ui.screens.HistoryScreen
+import com.tensorflow.ui.screens.ModelFile
 import com.tensorflow.ui.screens.ModelsScreen
 import com.tensorflow.ui.screens.SettingsScreen
 import com.tensorflow.ui.screens.SetupWizardDialog
 import com.tensorflow.ui.theme.TensorFlowTheme
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 
 private fun hasStorageAccess(context: Context): Boolean =
@@ -83,7 +89,7 @@ private fun hasNotificationAccess(context: Context): Boolean =
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TensorDiffApp(vm: MainViewModel = viewModel()) {
-    TensorFlowTheme(config = vm.state.themeConfig) {
+    TensorFlowTheme(config = vm.themeConfig) {
         AppShell(vm)
     }
 }
@@ -91,24 +97,26 @@ fun TensorDiffApp(vm: MainViewModel = viewModel()) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun AppShell(vm: MainViewModel) {
-    val state = vm.state
     val context = LocalContext.current
 
     val downloadsDir = remember {
         Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
     }
-    var modelFiles by remember { mutableStateOf<List<File>>(emptyList()) }
+    var modelFiles by remember { mutableStateOf<List<ModelFile>>(emptyList()) }
     var activeModelDir by remember { mutableStateOf(downloadsDir) }
     var storageGranted by remember { mutableStateOf(false) }
     var notificationsGranted by remember { mutableStateOf(false) }
     val refreshKey = remember { mutableIntStateOf(0) }
+    val historyJump = remember { mutableIntStateOf(0) }
 
-    // Model directory scan on IO so Compose/resume never blocks on File.listFiles.
+    // Model directory scan + file sizes on IO so Compose/resume never blocks on disk I/O.
     LaunchedEffect(refreshKey.intValue) {
         val saved = Prefs.getString(context, Prefs.MODEL_DIR)
         val dir = File(saved).takeIf { it.isDirectory } ?: downloadsDir
-        val files = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-            ImageUtils.listModelFiles(dir)
+        val files = withContext(Dispatchers.IO) {
+            ImageUtils.listModelFiles(dir).map { f ->
+                ModelFile(f, try { f.length() } catch (_: Throwable) { 0L })
+            }
         }
         activeModelDir = dir
         modelFiles = files
@@ -196,7 +204,7 @@ private fun AppShell(vm: MainViewModel) {
     val navController = rememberNavController()
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = navBackStackEntry?.destination?.route ?: AppRoute.Generate.route
-    val destinations = listOf(AppRoute.Generate, AppRoute.History, AppRoute.Models, AppRoute.Settings)
+    val destinations = listOf(AppRoute.Generate, AppRoute.Models, AppRoute.Settings)
 
     val shell = AppShellState(
         modelFiles = modelFiles,
@@ -204,6 +212,7 @@ private fun AppShell(vm: MainViewModel) {
         storageGranted = storageGranted,
         notificationsGranted = notificationsGranted,
         refreshKey = refreshKey.intValue,
+        historyJump = historyJump.intValue,
         appVersion = appVersion,
         requestStorageAccess = { requestStorageAccess() },
         refreshModels = { refreshKey.intValue++ },
@@ -215,8 +224,8 @@ private fun AppShell(vm: MainViewModel) {
 
     var showLogs by remember { mutableStateOf(false) }
     var showWizard by remember { mutableStateOf(false) }
-    LaunchedEffect(state.setupCompleted) {
-        if (!state.setupCompleted) showWizard = true
+    LaunchedEffect(vm.setupCompleted) {
+        if (!vm.setupCompleted) showWizard = true
     }
     if (showWizard) {
         SetupWizardDialog(vm, shell, onDismiss = { showWizard = false })
@@ -228,65 +237,90 @@ private fun AppShell(vm: MainViewModel) {
         )
     }
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = {
-                    Column {
-                        Text("TensorFlow", fontWeight = FontWeight.Bold)
-                        Text(
-                            "Local Diffusion · on-device · v$appVersion",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+    fun navigateTo(route: AppRoute) {
+        navController.navigate(route.route) {
+            popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+            launchSingleTop = true
+            restoreState = true
+        }
+    }
+
+    fun iconFor(dest: AppRoute) = when (dest) {
+        AppRoute.Generate -> Icons.Filled.AutoAwesome
+        AppRoute.Models -> Icons.Filled.Folder
+        AppRoute.Settings -> Icons.Filled.Settings
+    }
+
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val wide = maxWidth >= 600.dp
+        Row(Modifier.fillMaxSize()) {
+            if (wide) {
+                NavigationRail {
+                    destinations.forEach { dest ->
+                        NavigationRailItem(
+                            selected = currentRoute == dest.route,
+                            onClick = { navigateTo(dest) },
+                            icon = { Icon(iconFor(dest), contentDescription = dest.label) },
+                            label = { Text(dest.label) }
                         )
                     }
-                },
-                actions = {
-                    if (currentRoute == AppRoute.Generate.route) {
-                        TextButton(onClick = shell.scrollToTop) { Text("Top") }
-                    }
-                    IconButton(onClick = { showLogs = true }) {
-                        Icon(Icons.Filled.BugReport, contentDescription = "Debug logs")
-                    }
                 }
-            )
-        },
-        bottomBar = {
-            NavigationBar {
-                destinations.forEach { dest ->
-                    val icon = when (dest) {
-                        AppRoute.Generate -> Icons.Filled.AutoAwesome
-                        AppRoute.History -> Icons.Filled.History
-                        AppRoute.Models -> Icons.Filled.Folder
-                        AppRoute.Settings -> Icons.Filled.Settings
-                    }
-                    NavigationBarItem(
-                        selected = currentRoute == dest.route,
-                        onClick = {
-                            navController.navigate(dest.route) {
-                                popUpTo(navController.graph.findStartDestination().id) { saveState = true }
-                                launchSingleTop = true
-                                restoreState = true
+            }
+            Scaffold(
+                modifier = Modifier.weight(1f),
+                topBar = {
+                    TopAppBar(
+                        title = {
+                            Column {
+                                Text("TENSORFLOW", fontWeight = FontWeight.Bold)
+                                Text(
+                                    "Pixel Edition · 100% offline · v$appVersion",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             }
                         },
-                        icon = { Icon(icon, contentDescription = dest.label) },
-                        label = { Text(dest.label) }
+                        actions = {
+                            if (currentRoute == AppRoute.Generate.route) {
+                                TextButton(onClick = {
+                                    historyJump.intValue++
+                                    scope.launch { scrollState.animateScrollTo(0) }
+                                }) { Text("History") }
+                                TextButton(onClick = shell.scrollToTop) { Text("Top") }
+                            }
+                            IconButton(onClick = { showLogs = true }) {
+                                Icon(Icons.Filled.BugReport, contentDescription = "Debug logs")
+                            }
+                        }
                     )
+                },
+                bottomBar = {
+                    if (!wide) {
+                        NavigationBar {
+                            destinations.forEach { dest ->
+                                NavigationBarItem(
+                                    selected = currentRoute == dest.route,
+                                    onClick = { navigateTo(dest) },
+                                    icon = { Icon(iconFor(dest), contentDescription = dest.label) },
+                                    label = { Text(dest.label) }
+                                )
+                            }
+                        }
+                    }
+                }
+            ) { padding ->
+                NavHost(
+                    navController = navController,
+                    startDestination = AppRoute.Generate.route,
+                    modifier = Modifier.fillMaxSize().padding(padding)
+                ) {
+                    composable(AppRoute.Generate.route) {
+                        GenerateScreen(vm, shell, scrollState)
+                    }
+                    composable(AppRoute.Models.route) { ModelsScreen(vm, shell) }
+                    composable(AppRoute.Settings.route) { SettingsScreen(vm, shell) }
                 }
             }
-        }
-    ) { padding ->
-        NavHost(
-            navController = navController,
-            startDestination = AppRoute.Generate.route,
-            modifier = Modifier.fillMaxSize().padding(padding)
-        ) {
-            composable(AppRoute.Generate.route) {
-                GenerateScreen(vm, shell, scrollState)
-            }
-            composable(AppRoute.History.route) { HistoryScreen(vm) }
-            composable(AppRoute.Models.route) { ModelsScreen(vm, shell) }
-            composable(AppRoute.Settings.route) { SettingsScreen(vm, shell) }
         }
     }
 }

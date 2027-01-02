@@ -45,10 +45,6 @@ private val ACCENT_PRESETS = listOf(
     "Rose" to 0xFFFF8A80.toInt()
 )
 
-private val CATEGORIES = listOf(
-    "Appearance", "Models", "Generation", "Storage", "Performance", "Notifications", "Advanced", "About"
-)
-
 @Composable
 fun SettingsScreen(vm: MainViewModel, shell: AppShellState) {
     val s = vm.state
@@ -62,7 +58,8 @@ fun SettingsScreen(vm: MainViewModel, shell: AppShellState) {
     var showImportDialog by remember { mutableStateOf(false) }
 
     val q = search.trim().lowercase()
-    fun visible(name: String) = q.isBlank() || name.lowercase().contains(q) || "settings".contains(q)
+    fun visible(terms: String) = q.isBlank() || terms.lowercase().contains(q)
+    val themeConfig = vm.themeConfig
 
     Column(
         modifier = Modifier
@@ -98,35 +95,48 @@ fun SettingsScreen(vm: MainViewModel, shell: AppShellState) {
                     AppTheme.entries.filter { it != AppTheme.MATERIAL_YOU || Build.VERSION.SDK_INT >= 31 }
                         .forEach { theme ->
                             FilterChip(
-                                selected = s.themeConfig.theme == theme,
-                                onClick = { vm.setTheme(s.themeConfig.copy(theme = theme)) },
+                                selected = themeConfig.theme == theme,
+                                onClick = { vm.setTheme(themeConfig.copy(theme = theme)) },
                                 label = { Text(theme.label) }
                             )
                         }
                 }
                 Spacer(Modifier.height(8.dp))
                 Text("Accent color", style = MaterialTheme.typography.labelLarge)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ACCENT_PRESETS.forEach { (name, color) ->
-                        FilterChip(
-                            selected = s.themeConfig.accentArgb == color,
-                            onClick = { vm.setTheme(s.themeConfig.copy(accentArgb = color)) },
-                            label = { Text(name) }
-                        )
+                if (themeConfig.theme == AppTheme.MATERIAL_YOU) {
+                    Text(
+                        "Accent follows your system wallpaper in Material You mode.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ACCENT_PRESETS.forEach { (name, color) ->
+                            FilterChip(
+                                selected = themeConfig.accentArgb == color,
+                                onClick = { vm.setTheme(themeConfig.copy(accentArgb = color)) },
+                                label = { Text(name) }
+                            )
+                        }
                     }
                 }
                 Spacer(Modifier.height(8.dp))
-                Text("Font scale: ${String.format("%.2f", s.themeConfig.fontScale)}×")
+                Text("Text size offset: ${String.format("%+.2f", themeConfig.fontScale - 1f)}×", style = MaterialTheme.typography.labelLarge)
+                Text(
+                    "Added to your system text size (no multiplicative double scaling).",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
                 Slider(
-                    value = s.themeConfig.fontScale,
-                    onValueChange = { vm.setTheme(s.themeConfig.copy(fontScale = it)) },
+                    value = themeConfig.fontScale,
+                    onValueChange = { vm.setTheme(themeConfig.copy(fontScale = it)) },
                     valueRange = 0.85f..1.35f
                 )
-                SettingSwitch("High contrast", s.themeConfig.highContrast) {
-                    vm.setTheme(s.themeConfig.copy(highContrast = it))
+                SettingSwitch("High contrast", themeConfig.highContrast) {
+                    vm.setTheme(themeConfig.copy(highContrast = it))
                 }
-                SettingSwitch("Reduced animations", s.themeConfig.reducedMotion) {
-                    vm.setTheme(s.themeConfig.copy(reducedMotion = it))
+                SettingSwitch("Reduced animations", themeConfig.reducedMotion) {
+                    vm.setTheme(themeConfig.copy(reducedMotion = it))
                 }
                 SettingSwitch("Compact layout", s.compactLayout) {
                     vm.setFeature(Prefs.COMPACT_LAYOUT, it)
@@ -148,6 +158,7 @@ fun SettingsScreen(vm: MainViewModel, shell: AppShellState) {
                 val accessText = if (shell.storageGranted) "storage granted" else "storage access needed"
                 Text(
                     "${shell.modelFiles.size} model files discovered · $accessText",
+
                     style = MaterialTheme.typography.labelSmall
                 )
                 SettingSwitch("Auto-apply saved model profiles", s.autoModelProfiles) {
@@ -283,6 +294,7 @@ fun SettingsScreen(vm: MainViewModel, shell: AppShellState) {
                 var showBackupImport by remember { mutableStateOf(false) }
                 var backupText by remember { mutableStateOf("") }
                 var validation by remember { mutableStateOf("") }
+                var validatedCategories by remember { mutableStateOf<List<String>>(emptyList()) }
                 var selectedCategories by remember { mutableStateOf(setOf("settings", "presets", "model_profiles", "history")) }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(onClick = {
@@ -308,12 +320,13 @@ fun SettingsScreen(vm: MainViewModel, shell: AppShellState) {
                         OutlinedButton(onClick = {
                             val v = com.tensorflow.engine.BackupManager.validate(backupText)
                             validation = v.message
+                            validatedCategories = if (v.ok) v.categories else emptyList()
                             if (v.ok) selectedCategories = v.categories.filter { it != "images" }.toSet()
                         }) { Text("Validate") }
                     }
                     if (validation.isNotBlank()) {
                         Text(validation, style = MaterialTheme.typography.labelSmall)
-                        com.tensorflow.engine.BackupManager.validate(backupText).categories.forEach { cat ->
+                        validatedCategories.forEach { cat ->
                             if (cat == "images") return@forEach
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(cat, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)

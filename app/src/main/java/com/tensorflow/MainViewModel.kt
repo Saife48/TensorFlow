@@ -15,6 +15,7 @@ import androidx.lifecycle.viewModelScope
 import com.tensorflow.engine.Backend
 import com.tensorflow.engine.EngineState
 import com.tensorflow.engine.GenEngine
+import com.tensorflow.engine.GenMode
 import com.tensorflow.engine.GenParams
 import com.tensorflow.engine.HistoryEntry
 import com.tensorflow.engine.HistoryStore
@@ -56,6 +57,7 @@ data class AppState(
     val loras: List<LoraSelection> = emptyList(),
 
     // Generation parameters
+    val genMode: GenMode = GenMode.TXT2IMG,
     val prompt: String = "a photo of a cat, highly detailed",
     val negative: String = "blurry, low quality, watermark",
     val width: Int = 512,
@@ -83,16 +85,6 @@ data class AppState(
     val upscalerModel: String = "",
     val upscaleTile: Int = 128,
 
-    // Runtime
-    val busy: Boolean = false,
-    val progress: Float? = null,
-    val status: String = "",
-    val error: String? = null,
-    val resultImage: Bitmap? = null,
-    val resultW: Int = 0,
-    val resultH: Int = 0,
-    val savedUri: String? = null,
-
     // Optional feature toggles (persisted)
     val showPreview: Boolean = true,
     val autoHistory: Boolean = true,
@@ -112,8 +104,6 @@ data class AppState(
     val monitorIntervalMs: Int = 2000,
     val compactDashboard: Boolean = false,
     val highMemoryWarnings: Boolean = true,
-    val setupCompleted: Boolean = false,
-    val themeConfig: ThemeConfig = ThemeConfig(),
 
     // Stores
     val history: List<HistoryEntry> = emptyList(),
@@ -121,10 +111,45 @@ data class AppState(
     val recentPrompts: List<String> = emptyList()
 )
 
+/**
+ * Fast-changing execution state kept separate from [AppState] so progress
+ * ticks and status updates do not recompose static configuration sections.
+ */
+data class RuntimeState(
+    val busy: Boolean = false,
+    val progress: Float? = null,
+    val status: String = "",
+    val error: String? = null,
+    val resultImage: Bitmap? = null,
+    val resultW: Int = 0,
+    val resultH: Int = 0,
+    val savedUri: String? = null
+)
+
 class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     var state by mutableStateOf(AppState())
         private set
+
+    var runtime by mutableStateOf(RuntimeState())
+        private set
+
+    /** Scoped observables so root theme/wizard never recompose on generation ticks. */
+    var themeConfig by mutableStateOf(ThemeStore.load(app))
+        private set
+
+    var setupCompleted by mutableStateOf(Prefs.getBoolean(app, Prefs.SETUP_COMPLETED, false))
+        private set
+
+    private fun setStatus(text: String) {
+        runtime = runtime.copy(status = text)
+    }
+
+    private fun setError(text: String?) {
+        runtime = runtime.copy(error = text)
+    }
+
+    fun dismissError() = setError(null)
 
     // Parameters of the run currently in flight (for accurate history metadata).
     private var lastRunParams: GenParams? = null
@@ -151,8 +176,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             monitorIntervalMs = Prefs.getInt(app, Prefs.MONITOR_INTERVAL_MS, 2000),
             compactDashboard = Prefs.getBoolean(app, Prefs.COMPACT_DASHBOARD, false),
             highMemoryWarnings = Prefs.getBoolean(app, Prefs.HIGH_MEMORY_WARNINGS, true),
-            setupCompleted = Prefs.getBoolean(app, Prefs.SETUP_COMPLETED, false),
-            themeConfig = ThemeStore.load(app),
             recentPrompts = PromptStore.loadRecents(app)
         )
         refreshPresets()
@@ -176,17 +199,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             )
         }
 
-        // Mirror engine progress into UI state while a run is active.
+        // Mirror engine progress into runtime state while a run is active.
         viewModelScope.launch {
             GenEngine.progress.collect { p ->
-                if (state.busy) {
-                    state = state.copy(
+                if (runtime.busy) {
+                    runtime = runtime.copy(
                         progress = p.fraction,
                         status = if (p.stage.isNotBlank() && p.total > 0) {
                             "${p.stage} ${p.completed}/${p.total}"
                         } else if (p.stage.isNotBlank()) {
                             p.stage
-                        } else state.status
+                        } else runtime.status
                     )
                 }
             }
@@ -196,7 +219,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             GenEngine.state.collect { s ->
                 when (s) {
-                    is EngineState.Running -> state = state.copy(
+                    is EngineState.Running -> runtime = runtime.copy(
                         busy = true, error = null, savedUri = null, progress = null
                     )
                     is EngineState.Done -> {
@@ -205,7 +228,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     }
                     is EngineState.Failed -> {
                         LogStore.e("engine", "${s.op} failed: ${s.message}")
-                        state = state.copy(
+                        runtime = runtime.copy(
                             busy = false, progress = null, status = "",
                             error = s.message
                         )
@@ -224,9 +247,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (res == null) {
             if (s.op == GenEngine.OP_LOAD) {
                 LogStore.i("engine", "Model loaded successfully")
-                state = state.copy(busy = false, progress = 1f, status = "Model loaded · ready to generate")
+                runtime = runtime.copy(
+                    busy = false, progress = 1f, status = "Model loaded · ready to generate"
+                )
             } else {
-                state = state.copy(busy = false, progress = null, status = "Done")
+                runtime = runtime.copy(busy = false, progress = null, status = "Done")
             }
             return
         }
@@ -257,15 +282,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             "Auto-save to Gallery failed (check storage permission / destination)"
         } else null
         state = state.copy(
+            history = if (autoHistory) history else state.history,
+            recentPrompts = recentPrompts
+        )
+        runtime = runtime.copy(
             busy = false,
             progress = 1f,
             status = if (wasUpscale) "Upscaled to ${res.width}x${res.height}" else "Done",
             resultImage = bmp,
             resultW = res.width,
             resultH = res.height,
-            history = if (autoHistory) history else state.history,
-            recentPrompts = recentPrompts,
-            savedUri = savedUri ?: state.savedUri,
+            savedUri = savedUri ?: runtime.savedUri,
             error = galleryError
         )
     }
@@ -291,8 +318,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun selectBackend(backend: Backend) {
-        if (state.busy || backend == state.backend) return
-        state = state.copy(backend = backend, status = "Backend: ${backend.label}")
+        if (runtime.busy || backend == state.backend) return
+        state = state.copy(backend = backend)
+        setStatus("Backend: ${backend.label}")
         GenEngine.invalidateContext()
     }
 
@@ -318,10 +346,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             Prefs.NOTIFY_ERROR -> state.copy(notifyError = value)
             Prefs.COMPACT_DASHBOARD -> state.copy(compactDashboard = value)
             Prefs.HIGH_MEMORY_WARNINGS -> state.copy(highMemoryWarnings = value)
-            Prefs.SETUP_COMPLETED -> state.copy(setupCompleted = value)
             else -> return
         }
         Prefs.setBoolean(app, key, value)
+        if (key == Prefs.SETUP_COMPLETED) setupCompleted = value
     }
 
     fun setStringSetting(key: String, value: String) {
@@ -344,10 +372,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun setTheme(config: ThemeConfig) {
         ThemeStore.save(app, config)
-        state = state.copy(themeConfig = config)
+        themeConfig = config
     }
 
     fun reloadSettings() {
+        themeConfig = ThemeStore.load(app)
+        setupCompleted = Prefs.getBoolean(app, Prefs.SETUP_COMPLETED, false)
         state = state.copy(
             showPreview = Prefs.getBoolean(app, Prefs.SHOW_PREVIEW, true),
             autoHistory = Prefs.getBoolean(app, Prefs.AUTO_HISTORY, true),
@@ -366,9 +396,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             notifyError = Prefs.getBoolean(app, Prefs.NOTIFY_ERROR, true),
             monitorIntervalMs = Prefs.getInt(app, Prefs.MONITOR_INTERVAL_MS, 2000),
             compactDashboard = Prefs.getBoolean(app, Prefs.COMPACT_DASHBOARD, false),
-            highMemoryWarnings = Prefs.getBoolean(app, Prefs.HIGH_MEMORY_WARNINGS, true),
-            setupCompleted = Prefs.getBoolean(app, Prefs.SETUP_COMPLETED, false),
-            themeConfig = ThemeStore.load(app)
+            highMemoryWarnings = Prefs.getBoolean(app, Prefs.HIGH_MEMORY_WARNINGS, true)
         )
     }
 
@@ -393,9 +421,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     scheduler = p.scheduler,
                     strength = p.strength,
                     flashAttn = p.flashAttn,
-                    loras = p.loras,
-                    status = "Applied saved profile for ${path.substringAfterLast('/')}"
+                    loras = p.loras
                 )
+                setStatus("Applied saved profile for ${path.substringAfterLast('/')}")
             }
         }
         state = next
@@ -406,21 +434,20 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun saveModelProfile() {
         val path = state.modelPath
         if (path.isBlank()) {
-            state = state.copy(error = "Select a model before saving its profile")
+            setError("Select a model before saving its profile")
             return
         }
         ModelProfileStore.save(app, path, currentParams())
-        state = state.copy(
-            hasModelProfile = true,
-            status = "Profile saved for ${path.substringAfterLast('/')}"
-        )
+        state = state.copy(hasModelProfile = true)
+        setStatus("Profile saved for ${path.substringAfterLast('/')}")
     }
 
     fun removeModelProfile() {
         val path = state.modelPath
         if (path.isBlank()) return
         ModelProfileStore.remove(app, path)
-        state = state.copy(hasModelProfile = false, status = "Profile removed")
+        state = state.copy(hasModelProfile = false)
+        setStatus("Profile removed")
     }
 
     // -------------------------------------------------------------------------
@@ -435,7 +462,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     if (bmp == null) null else bmp to ImageUtils.bitmapToRgb(bmp)
                 }
                 if (pair == null) {
-                    state = state.copy(error = "Could not decode the selected image")
+                    setError("Could not decode the selected image")
                     return@launch
                 }
                 val (bmp, rgb) = pair
@@ -444,11 +471,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     initRgb = rgb,
                     initW = bmp.width,
                     initH = bmp.height,
-                    maskStrokes = emptyList(),
-                    error = null
+                    maskStrokes = emptyList()
                 )
+                setError(null)
             } catch (t: Throwable) {
-                state = state.copy(error = "Could not load image: ${t.message}")
+                setError("Could not load image: ${t.message}")
             }
         }
     }
@@ -554,28 +581,36 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             strength = state.strength,
             flashAttn = state.flashAttn,
             loras = state.loras.filter { it.enabled },
-            initImageUsed = state.initImage != null,
-            maskUsed = state.maskStrokes.isNotEmpty(),
+            initImageUsed = state.genMode == GenMode.IMG2IMG || state.genMode == GenMode.INPAINT,
+            maskUsed = state.genMode == GenMode.INPAINT,
             upscalerModel = if (upscaled) state.upscalerModel else "",
             timeMs = System.currentTimeMillis()
         )
 
+    /** Switches between the generation modes actually implemented by the C API. */
+    fun setGenMode(mode: GenMode) {
+        if (runtime.busy || mode == state.genMode) return
+        state = state.copy(genMode = mode)
+        setStatus("${mode.label} mode")
+        setError(null)
+    }
+
     fun cancel() {
         GenEngine.cancel()
-        state = state.copy(status = "Cancelling…")
+        setStatus("Cancelling…")
     }
 
     /** Explicitly loads the selected model into the native engine (no image generated). */
     fun loadModel() {
         val s = state
-        if (s.busy || GenEngine.isRunning) return
+        if (runtime.busy || GenEngine.isRunning) return
         val hasMain = s.modelPath.isNotBlank() && File(s.modelPath).exists()
         val hasDiff = s.diffusionModelPath.isNotBlank() && File(s.diffusionModelPath).exists()
         if (!hasMain && !hasDiff) {
-            state = s.copy(error = "Select a model file first, or set a diffusion model path")
+            setError("Select a model file first, or set a diffusion model path")
             return
         }
-        state = state.copy(busy = true, error = null, progress = null, status = "Loading model…")
+        runtime = runtime.copy(busy = true, error = null, progress = null, status = "Loading model…")
         val device = s.backend.resolve(s.devicesText)
         LogStore.i(
             "engine",
@@ -601,18 +636,26 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun generate() {
         val s = state
-        if (s.busy || GenEngine.isRunning) return
+        if (runtime.busy || GenEngine.isRunning) return
         val hasMain = s.modelPath.isNotBlank() && File(s.modelPath).exists()
         val hasDiff = s.diffusionModelPath.isNotBlank() && File(s.diffusionModelPath).exists()
         if (!hasMain && !hasDiff) {
-            state = s.copy(error = "Select a model file, or set a diffusion model path for split-component models")
+            setError("Select a model file, or set a diffusion model path for split-component models")
+            return
+        }
+        if (s.genMode != GenMode.TXT2IMG && s.initRgb == null) {
+            setError("Pick an initial image for ${s.genMode.label} mode, or switch to Text to image")
+            return
+        }
+        if (s.genMode == GenMode.INPAINT && s.maskStrokes.isEmpty()) {
+            setError("Paint a mask over the region to repaint, or switch to Image to image")
             return
         }
 
         val seed = if (s.seed < 0L) Random.nextLong(1, Long.MAX_VALUE) else s.seed
-        state = state.copy(
+        state = state.copy(seed = seed)
+        runtime = runtime.copy(
             busy = true, error = null, progress = null, savedUri = null,
-            seed = seed,
             status = "Loading model / preparing"
         )
 
@@ -620,16 +663,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val w = round64(snapshot.width)
         val h = round64(snapshot.height)
         val loras = snapshot.loras.filter { it.enabled }
-        val maskRgb = if (snapshot.initImage != null) rasterizeMask() else null
+        val initRgb = if (snapshot.genMode == GenMode.TXT2IMG) null else snapshot.initRgb
+        val maskRgb = if (snapshot.genMode == GenMode.INPAINT) rasterizeMask() else null
         val params = currentParams().copy(width = w, height = h, seed = seed)
         lastRunParams = params
         lastRunWasUpscale = false
-        LogStore.i("engine", "Generate start model='${params.modelPath}' diffusion='${params.diffusionModelPath}' vae='${params.vaePath}' backend='${params.backend}' ${params.width}x${params.height} steps=${params.steps} cfg=${params.cfg} sampler=${params.sampler} sched=${params.scheduler} seed=${params.seed} flash=${params.flashAttn} img2img=${params.initImageUsed} mask=${params.maskUsed} loras=${params.loras.size}")
+        LogStore.i("engine", "Generate start mode=${params.initImageUsed}/${params.maskUsed} model='${params.modelPath}' diffusion='${params.diffusionModelPath}' vae='${params.vaePath}' backend='${params.backend}' ${params.width}x${params.height} steps=${params.steps} cfg=${params.cfg} sampler=${params.sampler} sched=${params.scheduler} seed=${params.seed} flash=${params.flashAttn} loras=${params.loras.size}")
 
         val request = com.tensorflow.engine.GenerateRequest(
             params = params,
             seed = seed,
-            initRgb = snapshot.initRgb,
+            initRgb = initRgb,
             initW = snapshot.initW,
             initH = snapshot.initH,
             maskRgb = maskRgb,
@@ -641,18 +685,18 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun upscale() {
         val s = state
-        if (s.busy || GenEngine.isRunning) return
-        val bmp = s.resultImage
+        if (runtime.busy || GenEngine.isRunning) return
+        val bmp = runtime.resultImage
         if (bmp == null) {
-            state = s.copy(error = "Generate an image before upscaling")
+            setError("Generate an image before upscaling")
             return
         }
         if (s.upscalerModel.isBlank() || !File(s.upscalerModel).exists()) {
-            state = s.copy(error = "Select a Real-ESRGAN model (.gguf/.safetensors/.pth)")
+            setError("Select a Real-ESRGAN model (.gguf/.safetensors/.pth)")
             return
         }
 
-        state = state.copy(
+        runtime = runtime.copy(
             busy = true, error = null, progress = null, savedUri = null,
             status = "Upscaling"
         )
@@ -698,7 +742,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** Loads the metadata of a past generation back into the settings. */
     fun reuseHistoryParams(entry: HistoryEntry) {
         val p = entry.params
+        val mode = when {
+            p.maskUsed -> GenMode.INPAINT
+            p.initImageUsed -> GenMode.IMG2IMG
+            else -> GenMode.TXT2IMG
+        }
         state = state.copy(
+            genMode = mode,
             prompt = p.prompt,
             negative = p.negative,
             width = p.width,
@@ -710,9 +760,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             scheduler = p.scheduler,
             strength = p.strength,
             loras = p.loras,
-            vaePath = if (p.vaePath.isNotBlank()) p.vaePath else state.vaePath,
-            status = "Loaded settings from history"
+            vaePath = if (p.vaePath.isNotBlank()) p.vaePath else state.vaePath
         )
+        setStatus("Loaded settings from history")
+    }
+
+    /** Saves a copy of a past generation to the configured gallery folder. */
+    fun saveHistoryImage(entry: HistoryEntry): Boolean {
+        val bmp = HistoryStore.loadBitmap(app, entry) ?: return false
+        val uri = ImageUtils.savePng(app, bmp, "tensordiff_history_${entry.id}.png", state.galleryDir)
+        setStatus(if (uri != null) "Saved to ${state.galleryDir}" else "Could not save image (storage permission?)")
+        return uri != null
     }
 
     // -------------------------------------------------------------------------
@@ -738,9 +796,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 sampler = d.sampler,
                 scheduler = d.scheduler,
                 strength = d.strength,
-                loras = emptyList(),
-                status = "Defaults restored"
+                loras = emptyList()
             )
+            setStatus("Defaults restored")
             return
         }
         val p = preset.params
@@ -755,17 +813,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             sampler = p.sampler,
             scheduler = p.scheduler,
             strength = p.strength,
-            loras = p.loras,
-            status = "Preset '${preset.name}' applied"
+            loras = p.loras
         )
+        setStatus("Preset '${preset.name}' applied")
     }
 
     fun savePresetAs(name: String) {
         if (PresetStore.save(app, name, currentParams())) {
             refreshPresets()
-            state = state.copy(status = "Preset '$name' saved")
+            setStatus("Preset '$name' saved")
         } else {
-            state = state.copy(error = "Preset name '$name' is reserved or empty")
+            setError("Preset name '$name' is reserved or empty")
         }
     }
 
@@ -780,13 +838,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     // -------------------------------------------------------------------------
 
     fun saveResult() {
-        val bmp = state.resultImage ?: return
+        val bmp = runtime.resultImage ?: return
         val name = "tensordiff_${System.currentTimeMillis()}.png"
         val uri = ImageUtils.savePng(app, bmp, name, state.galleryDir)
-        state = state.copy(
+        runtime = runtime.copy(
             savedUri = uri,
             error = if (uri == null) "Could not save image (storage permission?)" else null,
-            status = if (uri != null) "Saved to ${state.galleryDir}" else state.status
+            status = if (uri != null) "Saved to ${state.galleryDir}" else runtime.status
         )
     }
 
@@ -836,7 +894,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             appendLine("init_image=${s.initImage != null} mask_strokes=${s.maskStrokes.size} mask_inverted=${s.maskInverted}")
             appendLine("loras=${s.loras.joinToString { it.path.substringAfterLast('/') + ':' + it.weight + ':' + (if(it.enabled) "on" else "off") }}")
             appendLine("background_generation=${s.backgroundGeneration} auto_history=${s.autoHistory} gallery_auto_save=${s.galleryAutoSave} gallery_dir=${s.galleryDir} preview=${s.showPreview}")
-            appendLine("theme=${s.themeConfig.theme.id} font_scale=${s.themeConfig.fontScale} high_contrast=${s.themeConfig.highContrast} reduced_motion=${s.themeConfig.reducedMotion}")
+            appendLine("mode=${s.genMode.id}")
+            appendLine("theme=${themeConfig.theme.id} font_scale=${themeConfig.fontScale} high_contrast=${themeConfig.highContrast} reduced_motion=${themeConfig.reducedMotion}")
             appendLine("monitor=${s.systemMonitor} interval_ms=${s.monitorIntervalMs} compact_dashboard=${s.compactDashboard} compact_layout=${s.compactLayout}")
             appendLine("developer_mode=${s.developerMode} verbose_logging=${s.verboseLogging} diagnostic_overlay=${s.diagnosticOverlay}")
             appendLine("notify=completion:${s.notifyCompletion},progress:${s.notifyProgress},error:${s.notifyError}")

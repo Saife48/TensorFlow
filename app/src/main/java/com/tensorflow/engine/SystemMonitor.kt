@@ -125,19 +125,32 @@ object SystemMonitor {
         0L
     }
 
-    /** Best-effort thermal-zone reading. Returns null if no accessible sensor exists. */
+    /**
+     * Best-effort thermal-zone reading. Kernel thermal zones report millidegrees C,
+     * deci-degrees or plain degrees depending on the driver; accept only plausible
+     * Celsius values (0..120) and return the hottest cpu/soc zone rather than
+     * blindly dividing every value by 1000 (which produced 400+ °C nonsense).
+     * Returns null when no trustworthy sensor is exposed; callers show "Unavailable".
+     */
     private fun readCpuTempC(): Float? {
         val dir = File("/sys/class/thermal")
         val zones = try { dir.listFiles()?.filter { it.name.startsWith("thermal_zone") } } catch (_: Throwable) { null }
             ?: return null
+        var hottest: Float? = null
         for (zone in zones.sortedBy { it.name }) {
             val type = readTextFile(File(zone, "type"))?.trim().orEmpty()
             if (!type.contains("cpu", ignoreCase = true) && !type.contains("soc", ignoreCase = true)) continue
-            val milli = readLongFile(File(zone, "temp").absolutePath) ?: continue
-            // Some expose millidegrees C, others degrees C.
-            return if (milli > 1000) milli / 1000f else milli.toFloat()
+            val raw = readLongFile(File(zone, "temp").absolutePath) ?: continue
+            val celsius = when {
+                raw >= 2_000L -> raw / 1000f     // millidegrees (e.g. 45000 -> 45.0)
+                raw in 200L..1_999L -> raw / 10f // deci-degrees (e.g. 453 -> 45.3)
+                raw in 0L..120L -> raw.toFloat() // plain degrees
+                else -> continue
+            }
+            if (celsius !in 0f..120f) continue
+            if (hottest == null || celsius > hottest!!) hottest = celsius
         }
-        return null
+        return hottest
     }
 
     private fun readGpuInfo(): String {

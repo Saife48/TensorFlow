@@ -4,9 +4,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -21,13 +18,14 @@ import androidx.compose.ui.unit.dp
 import com.tensorflow.MainViewModel
 import com.tensorflow.engine.HistoryEntry
 import com.tensorflow.ui.HistoryPanel
-import com.tensorflow.ui.SectionCard
-import com.tensorflow.ui.loadHistoryBitmap
+import com.tensorflow.ui.loadHistoryPreview
+import com.tensorflow.ui.loadHistoryThumbnail
 import java.text.SimpleDateFormat
 import java.util.Locale
 
+/** History workspace embedded inside Generate; no separate navigation tab. */
 @Composable
-fun HistoryScreen(vm: MainViewModel) {
+fun HistorySection(vm: MainViewModel) {
     val context = LocalContext.current
     val entries = vm.state.history
     var query by remember { mutableStateOf("") }
@@ -41,38 +39,37 @@ fun HistoryScreen(vm: MainViewModel) {
                 SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(e.timeMs).contains(q)
         }
     }
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 12.dp, vertical = 8.dp)
-    ) {
-        SectionCard(
-            "Generation history",
-            "Stored in app-private storage with full generation metadata. Survives in-place updates. " +
-                "Auto-save to history and auto-save to Gallery are independent settings."
-        ) {
-            OutlinedTextField(
-                value = query,
-                onValueChange = { query = it },
-                label = { Text("Search prompts, sampler or date") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
-            Spacer(Modifier.height(6.dp))
+    Column {
+        Text(
+            "Stored in app-private storage with full generation metadata. " +
+                "Auto-save to history and auto-save to Gallery are independent settings.",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(Modifier.height(6.dp))
+        OutlinedTextField(
+            value = query,
+            onValueChange = { query = it },
+            label = { Text("Search prompts, sampler or date") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth()
+        )
+        Spacer(Modifier.height(6.dp))
+        if (q.isNotBlank()) {
             Text(
                 "${filtered.size} of ${entries.size} images",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-            HistoryPanel(
-                entries = filtered,
-                loadBitmap = { entry: HistoryEntry -> loadHistoryBitmap(context, entry) },
-                onReuse = { vm.reuseHistoryParams(it) },
-                onDelete = { vm.deleteHistoryEntry(it) },
-                onClearAll = { vm.clearHistory() }
-            )
         }
-        Spacer(Modifier.height(24.dp))
+        HistoryPanel(
+            entries = filtered,
+            loadBitmap = { entry: HistoryEntry -> loadHistoryThumbnail(context, entry) },
+            loadPreview = { entry: HistoryEntry -> loadHistoryPreview(context, entry) },
+            onReuse = { vm.reuseHistoryParams(it) },
+            onSave = { vm.saveHistoryImage(it) },
+            onDelete = { vm.deleteHistoryEntry(it) },
+            onClearAll = { vm.clearHistory() }
+        )
     }
 }

@@ -37,6 +37,7 @@ private fun writeList(items: List<String>): String = items.distinct().joinToStri
 @Composable
 fun ModelsScreen(vm: MainViewModel, shell: AppShellState) {
     val s = vm.state
+    val busy = vm.runtime.busy
     val context = LocalContext.current
     var query by remember { mutableStateOf("") }
     var onlyFavorites by remember { mutableStateOf(false) }
@@ -67,7 +68,7 @@ fun ModelsScreen(vm: MainViewModel, shell: AppShellState) {
                 (q.isBlank() || f.name.lowercase().contains(q) || f.absolutePath.lowercase().contains(q))
         }
         if (sortName) filtered.sortedBy { it.name.lowercase() }
-        else filtered.sortedByDescending { it.lastModified() }
+        else filtered.sortedByDescending { it.lastModified }
     }
 
     Column(
@@ -111,12 +112,15 @@ fun ModelsScreen(vm: MainViewModel, shell: AppShellState) {
             }
             if (recents.isNotEmpty()) {
                 Text("Recent:", style = MaterialTheme.typography.labelSmall)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    recents.take(4).forEach { p ->
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = androidx.compose.foundation.horizontalScroll(androidx.compose.foundation.rememberScrollState())
+                ) {
+                    recents.take(6).forEach { p ->
                         OutlinedButton(onClick = {
                             vm.selectModel(p)
                             noteRecent(p)
-                        }) { Text(p.substringAfterLast('/').take(22), maxLines = 1) }
+                        }) { Text(p.substringAfterLast('/').take(28), maxLines = 1) }
                     }
                 }
             }
@@ -165,10 +169,10 @@ fun ModelsScreen(vm: MainViewModel, shell: AppShellState) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(
                     onClick = { vm.loadModel() },
-                    enabled = !s.busy && (s.modelPath.isNotBlank() || s.diffusionModelPath.isNotBlank()),
+                    enabled = !busy && (s.modelPath.isNotBlank() || s.diffusionModelPath.isNotBlank()),
                     modifier = Modifier.weight(1f)
-                ) { Text(if (s.busy) "Loading…" else "Load model") }
-                OutlinedButton(onClick = { vm.cancel() }, enabled = s.busy) { Text("Cancel") }
+                ) { Text(if (busy) "Loading…" else "Load model") }
+                OutlinedButton(onClick = { vm.cancel() }, enabled = busy) { Text("Cancel") }
             }
             Spacer(Modifier.height(6.dp))
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -178,7 +182,7 @@ fun ModelsScreen(vm: MainViewModel, shell: AppShellState) {
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.weight(1f)
                 )
-                OutlinedButton(onClick = { vm.saveModelProfile() }, enabled = !s.busy) { Text("Save profile") }
+                OutlinedButton(onClick = { vm.saveModelProfile() }, enabled = !busy) { Text("Save profile") }
                 if (s.hasModelProfile) OutlinedButton(onClick = { vm.removeModelProfile() }) { Text("Remove") }
             }
         }

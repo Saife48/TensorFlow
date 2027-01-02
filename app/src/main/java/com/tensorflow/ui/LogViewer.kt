@@ -45,6 +45,7 @@ import androidx.compose.ui.window.DialogProperties
 import com.tensorflow.engine.LogEntry
 import com.tensorflow.engine.LogLevel
 import com.tensorflow.engine.LogStore
+import com.tensorflow.ui.theme.LocalSurfaces
 
 @Composable
 fun LogViewerDialog(
@@ -123,7 +124,7 @@ fun LogViewerDialog(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
-                        .background(Color(0xFF111315), shape = MaterialTheme.shapes.small)
+                        .background(LocalSurfaces.current.cardMuted, shape = MaterialTheme.shapes.small)
                 ) {
                     LazyColumn(
                         state = listState,
@@ -179,11 +180,13 @@ fun LogViewerDialog(
 
 @Composable
 private fun LogLine(entry: LogEntry) {
+    val bg = MaterialTheme.colorScheme.background
+    val dark = bg.red + bg.green + bg.blue < 1.2f
     val color = when (entry.level) {
-        LogLevel.ERROR -> Color(0xFFFF6B6B)
-        LogLevel.WARN -> Color(0xFFFFD166)
-        LogLevel.DEBUG -> Color(0xFF9AA5B1)
-        LogLevel.INFO -> Color(0xFFD7E1EA)
+        LogLevel.ERROR -> MaterialTheme.colorScheme.error
+        LogLevel.WARN -> if (dark) Color(0xFFFFD166) else Color(0xFF8A5A00)
+        LogLevel.DEBUG -> MaterialTheme.colorScheme.onSurfaceVariant
+        LogLevel.INFO -> MaterialTheme.colorScheme.onSurface
     }
     Text(
         text = entry.format(),

@@ -16,6 +16,17 @@ data class MaskStroke(
     val radius: Float
 )
 
+/** Generation modes supported by the bundled stable-diffusion.cpp C API. */
+enum class GenMode(val id: String, val label: String, val description: String) {
+    TXT2IMG("txt2img", "Text to image", "Generate from pure noise using only the prompt."),
+    IMG2IMG("img2img", "Image to image", "Transform an initial image using denoise strength."),
+    INPAINT("inpaint", "Inpaint", "Repaint only the region marked by a painted mask.");
+
+    companion object {
+        fun fromId(id: String?): GenMode = entries.firstOrNull { it.id == id } ?: TXT2IMG
+    }
+}
+
 /**
  * A complete snapshot of the generation parameters used for one image,
  * persisted with history entries, presets and per-model profiles.

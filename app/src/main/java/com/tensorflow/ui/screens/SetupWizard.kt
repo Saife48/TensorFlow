@@ -1,5 +1,6 @@
 package com.tensorflow.ui.screens
 
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -7,6 +8,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
@@ -33,6 +36,7 @@ private val STEPS = listOf("Welcome", "Models", "Appearance", "Saving", "Ready")
 @Composable
 fun SetupWizardDialog(vm: MainViewModel, shell: AppShellState, onDismiss: () -> Unit) {
     val s = vm.state
+    val themeConfig = vm.themeConfig
     var step by remember { mutableIntStateOf(0) }
     Dialog(onDismissRequest = onDismiss) {
         Surface(
@@ -72,12 +76,18 @@ fun SetupWizardDialog(vm: MainViewModel, shell: AppShellState, onDismiss: () -> 
                     2 -> {
                         Text("Pick an appearance theme. You can change it anytime in Settings.", style = MaterialTheme.typography.bodyMedium)
                         Spacer(Modifier.height(8.dp))
-                        AppTheme.entries.forEach { theme ->
-                            FilterChip(
-                                selected = s.themeConfig.theme == theme,
-                                onClick = { vm.setTheme(s.themeConfig.copy(theme = theme)) },
-                                label = { Text(theme.label) }
-                            )
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.horizontalScroll(rememberScrollState())
+                        ) {
+                            AppTheme.entries.filter { it != AppTheme.MATERIAL_YOU || android.os.Build.VERSION.SDK_INT >= 31 }
+                                .forEach { theme ->
+                                    FilterChip(
+                                        selected = themeConfig.theme == theme,
+                                        onClick = { vm.setTheme(themeConfig.copy(theme = theme)) },
+                                        label = { Text(theme.label) }
+                                    )
+                                }
                         }
                     }
                     3 -> {
@@ -91,25 +101,26 @@ fun SetupWizardDialog(vm: MainViewModel, shell: AppShellState, onDismiss: () -> 
                         Text("You're ready.", style = MaterialTheme.typography.titleMedium)
                         Text(
                             "Select a model in Models or Generate, tap Load model, write a prompt " +
-                                "and tap Generate. The performance dashboard stays near the top " +
-                                "so backend and resource state are always visible.",
+                                "and choose Generate. History lives inside the Generate workspace.",
                             style = MaterialTheme.typography.bodyMedium
                         )
                     }
                 }
                 Spacer(Modifier.height(16.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(onClick = {
-                        vm.setFeature(Prefs.SETUP_COMPLETED, true)
-                        onDismiss()
-                    }) { Text(if (step == STEPS.lastIndex) "Finish" else "Skip setup") }
+                    TextButton(onClick = onDismiss) { Text("Later") }
                     Spacer(Modifier.weight(1f))
                     if (step > 0) {
                         OutlinedButton(onClick = { step-- }) { Text("Back") }
+                        Spacer(Modifier.width(8.dp))
                     }
                     if (step < STEPS.lastIndex) {
-                        Spacer(Modifier.height(0.dp))
                         Button(onClick = { step++ }) { Text("Next") }
+                    } else {
+                        Button(onClick = {
+                            vm.setFeature(Prefs.SETUP_COMPLETED, true)
+                            onDismiss()
+                        }) { Text("Finish") }
                     }
                 }
             }
